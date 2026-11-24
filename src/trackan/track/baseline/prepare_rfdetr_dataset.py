@@ -49,8 +49,17 @@ def _link_folder(src: Path, dst: Path, copy: bool) -> None:
     shutil.copytree(src, dst)
 
 
-def prepare(yolox_root: str | Path, out: str | Path, *, copy: bool = False) -> dict[str, Path]:
-    """Write the RF-DETR tree and return the annotation path per release split."""
+def prepare(
+    yolox_root: str | Path,
+    out: str | Path,
+    *,
+    copy: bool = False,
+    max_images: int | None = None,
+) -> dict[str, Path]:
+    """Write the RF-DETR tree and return the annotation path per release split.
+
+    ``max_images`` keeps about that many evenly spaced images per split (smoke runs).
+    """
     yolox_root, out = Path(yolox_root), Path(out)
     if not yolox_root.is_dir():
         raise ConvertError(f"not a directory: {yolox_root}")
@@ -69,6 +78,11 @@ def prepare(yolox_root: str | Path, out: str | Path, *, copy: bool = False) -> d
         data = json.loads((yolox_root / "annotations" / ann_name).read_text(encoding="utf-8"))
         if len(data.get("categories", [])) != 1:
             raise ConvertError(f"{ann_name}: expected the single class 'fish'")
+        if max_images and len(data["images"]) > max_images:
+            step = -(-len(data["images"]) // max_images)
+            data["images"] = data["images"][::step]
+            kept = {image["id"] for image in data["images"]}
+            data["annotations"] = [a for a in data["annotations"] if a["image_id"] in kept]
         shards = sorted(p for p in (yolox_root / folder).iterdir() if p.is_dir())
         if not shards:
             raise ConvertError(f"{yolox_root / folder}: no shard folders")
@@ -93,9 +107,12 @@ def main() -> None:
     )
     parser.add_argument("--out", required=True, help="new, empty output directory")
     parser.add_argument("--copy", action="store_true", help="copy images instead of symlinking")
+    parser.add_argument(
+        "--max-images", type=int, help="keep about N evenly spaced images per split (smoke runs)"
+    )
     args = parser.parse_args()
     try:
-        prepare(args.yolox_root, args.out, copy=args.copy)
+        prepare(args.yolox_root, args.out, copy=args.copy, max_images=args.max_images)
     except (ConvertError, OSError, ValueError) as exc:
         parser.error(str(exc))
 

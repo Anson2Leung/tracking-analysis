@@ -71,9 +71,11 @@ def release_inputs(
     split: str,
     detections_dir: Path | None,
     from_release: bool,
+    limit: int | None = None,
 ) -> list[SequenceInput]:
     """Sequences from the chunks of release roots, named by chunk id."""
-    chunks = load_release(list(roots), split=split, check=False)
+    chunks = sorted(load_release(list(roots), split=split, check=False), key=lambda c: c.chunk_id)
+    chunks = chunks[:limit]
     if not chunks:
         raise ValueError(f"no chunks in split {split!r} of {', '.join(map(str, roots))}")
     out = []
@@ -200,6 +202,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"bytetrack, iou, package.module:factory or {PASSTHROUGH} (default: bytetrack)",
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for track files")
+    parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
     parser.add_argument("--overwrite", action="store_true", help="replace existing track files")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--track-thresh", type=float, default=0.5, help="bytetrack")
@@ -231,7 +234,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             written = passthrough(args.detections, args.out, names, args.overwrite)
         else:
             sequences = (
-                release_inputs(args.release_root, args.split, args.detections, args.from_release)
+                release_inputs(
+                    args.release_root,
+                    args.split,
+                    args.detections,
+                    args.from_release,
+                    args.max_sequences,
+                )
                 if args.release_root
                 else image_inputs(args.sequence, args.detections)
             )

@@ -179,14 +179,21 @@ def score(
     split: str,
     release_roots: Sequence[str | Path] | None = None,
     gt_root: str | Path | None = None,
+    limit: int | None = None,
 ) -> dict:
-    """Score a directory of track files against a release or a prebuilt ground truth."""
+    """Score a directory of track files against a release or a prebuilt ground truth.
+
+    ``limit`` scores only the first N chunks by id (smoke runs).
+    """
     if bool(release_roots) == bool(gt_root):
         raise ScoreError("give exactly one of release roots and gt_root")
     with tempfile.TemporaryDirectory(prefix="trackan-score-") as tmp:
         tmp = Path(tmp)
         if release_roots:
-            chunks = load_release(list(release_roots), split=split, check=False)
+            chunks = sorted(
+                load_release(list(release_roots), split=split, check=False),
+                key=lambda c: c.chunk_id,
+            )[:limit]
             if not chunks:
                 raise ScoreError(f"no chunks in split {split!r}")
             gt = convert(chunks, tmp / "gt")
@@ -206,9 +213,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--gt-root", type=Path, help="prebuilt gt/mot_challenge folder")
     parser.add_argument("--split", default="validate", choices=SPLITS)
     parser.add_argument("--json", type=Path, help="also write the scores to this JSON file")
+    parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
     args = parser.parse_args(argv)
     try:
-        scores = score(args.tracks, args.split, args.release_root, args.gt_root)
+        scores = score(args.tracks, args.split, args.release_root, args.gt_root, args.max_sequences)
     except (ScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
     print(format_table(scores))

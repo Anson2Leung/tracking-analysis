@@ -52,6 +52,7 @@ set -Eeuo pipefail
 #   STAGES           stages to run (default: "check oracle detect track score")
 #   ORACLE_MIN_IDF1  oracle IDF1 below this fails the job (default: 0.95)
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
+#   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
 
 SCRATCH="/home/ansonl32/koa_scratch"
@@ -69,6 +70,7 @@ TRACKERS="${TRACKERS:-bytetrack}"
 STAGES="${STAGES:-check oracle detect track score}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.95}"
 DETECT_ARGS="${DETECT_ARGS:-}"
+DET_CONF="${DET_CONF:-0.5}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
 TORCH_FALLBACK_INDEX="${TORCH_FALLBACK_INDEX:-https://download.pytorch.org/whl/cu126}"
 
@@ -281,8 +283,14 @@ fi
 
 # --- score ---------------------------------------------------------------------------------
 if want score; then
-  step "score: HOTA / MOTA / IDF1"
+  step "score: detection SD, then HOTA / MOTA / IDF1"
   for detector in $DETECTORS; do
+    if [[ -d "$OUT_DIR/$detector/dets" ]]; then
+      echo "--- $detector: detection score (mean F1 over IoU thresholds)"
+      "$PYTHON_BIN" -m trackan.score.detect --release-root "$RELEASE_ROOT" --split "$SPLIT" \
+        --detections "$OUT_DIR/$detector/dets" --conf "$DET_CONF" --sweep-conf \
+        --json "$OUT_DIR/$detector/detection_score.json"
+    fi
     [[ -d "$OUT_DIR/$detector/tracks" ]] \
       || die "no tracks in $OUT_DIR/$detector/tracks; run the track stage first"
     for tracks in "$OUT_DIR/$detector"/tracks/*/; do

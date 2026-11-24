@@ -12,7 +12,7 @@ prepare it, train, and write det files with the trained model.
 | 3 | Train YOLOX-S | `train_yolox.slurm <step 2 output>` |
 | 4 | Checkpoint to start from | `get_yolox_checkpoint.sh` |
 | 5 | Write det files with the trained model | `python -m trackan.track.write_detections` (see below) |
-| RF-DETR | Same data, RF-DETR Small instead of YOLOX-S | `prepare_rfdetr_dataset.py`, `train_rfdetr.slurm` (see [RF-DETR](#rf-detr)) |
+| RF-DETR | Same data, RF-DETR Small instead of YOLOX-S | `prepare_rfdetr_dataset.py`, `train_rfdetr.slurm`, `smoke_rfdetr.slurm` (see [RF-DETR](#rf-detr)) |
 
 Both data routes end in the same layout, so steps 3 and 5 do not depend on the route:
 
@@ -365,3 +365,21 @@ weights are `$OUT_DIR/checkpoint_best_total.pth`.
 has no NMS, so its scores are not on the same scale as YOLOX's):
 
     uv run python -m trackan.track.write_detections --release-root data/shard_4 --split validate       --out runs/rfdetr/dets --detector rfdetr --checkpoint /path/to/checkpoint_best_total.pth       --device cuda:0
+
+### Smoke run
+
+`smoke_rfdetr.slurm` runs the whole RF-DETR path on a small subset in under an hour
+(convert ~400 images, train 1 epoch, detect 3 validate chunks, detection score, track,
+tracking score). Its numbers mean nothing; it checks that every stage runs:
+
+    sbatch src/trackan/track/baseline/smoke_rfdetr.slurm /path/to/fishtrack23_coco
+
+### Detection score
+
+The detection metric is `SD`, the mean F1 over eight IoU thresholds (not average precision):
+
+    uv run python -m trackan.score.detect --release-root data/shard_4 --split validate       --detections runs/rfdetr/dets --conf 0.5 --sweep-conf
+
+See the docstring of `trackan/score/detect.py` for the exact matching rules. The eight
+thresholds default to 0.50, 0.55, ..., 0.85 and are set with `--thresholds`. Training itself
+selects checkpoints with each framework's own validation metric (COCO AP), not SD.

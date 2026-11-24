@@ -114,6 +114,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for det files")
     parser.add_argument(
+        "--max-sequences",
+        type=int,
+        help="only the first N chunks by id (smoke runs; give the same N to run_tracker and score)",
+    )
+    parser.add_argument(
         "--detector", default="yolox", help="yolox, rfdetr or package.module:factory"
     )
     parser.add_argument("--exp-file", help="yolox: experiment file")
@@ -156,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     try:
         sequences = (
-            release_chunks(args.release_root, args.split)
+            release_chunks(args.release_root, args.split, args.max_sequences)
             if args.release_root
             else [(name, image_paths(folder)) for name, folder in args.sequence]
         )

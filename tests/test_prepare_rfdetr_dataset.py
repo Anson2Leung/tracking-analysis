@@ -85,3 +85,12 @@ def test_check_dataset_requires_both_splits(tmp_path):
     (tmp_path / "train" / "_annotations.coco.json").write_text("{}")
     with pytest.raises(FileNotFoundError, match="valid"):
         train_rfdetr.check_dataset(tmp_path)
+
+
+def test_max_images_keeps_a_matching_subset(tmp_path):
+    _yolox_tree(tmp_path / "coco", shards=("shard_1", "shard_2", "shard_3", "shard_4"))
+    prepare(tmp_path / "coco", tmp_path / "rf", copy=True, max_images=2)
+    data = json.loads((tmp_path / "rf" / "train" / "_annotations.coco.json").read_text())
+    assert len(data["images"]) == 2
+    kept = {image["id"] for image in data["images"]}
+    assert {a["image_id"] for a in data["annotations"]} == kept

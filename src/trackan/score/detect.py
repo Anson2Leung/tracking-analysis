@@ -1,0 +1,198 @@
+"""Official detection score: mean F1 across IoU thresholds (not average precision).
+
+    SD = (1 / |T|) * sum over tau in T of F1(tau)
+
+``|T|`` is 8. For each threshold ``tau`` a detection is a true positive when it overlaps a
+still-unmatched ground-truth box with IoU >= ``tau`` (one-to-one, detections taken in
+descending score order, each matched to its best-overlapping free ground-truth box). Counts
+are summed over every frame of every sequence, then ``F1 = 2 TP / (2 TP + FP + FN)``, which
+equals the harmonic mean of precision and recall. A frame with neither boxes nor detections
+adds nothing; a score of 0 results when there are no true positives at all.
+
+The IoU thresholds are not listed in the task text we have, so they are an argument:
+the default is the eight values 0.50, 0.55, ..., 0.85 (``--thresholds`` to change them).
+Detections below ``--conf`` are dropped first (F1 depends on the operating point);
+``--sweep-conf`` also reports the best SD over a grid of confidence cut-offs, which is
+for tuning the cut-off on validation data only.
+
+Inputs are one MOT det file per sequence (``--detections DIR``, ``DIR/<chunk>.txt``, as
+written by ``trackan.track.write_detections``) and the ground truth of a release:
+
+    uv run python -m trackan.score.detect --release-root data/shard_4 --split validate \\
+      --detections runs/rfdetr/dets --conf 0.5 --sweep-conf --json runs/rfdetr/detection.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from trackan.data.mot import read_rows
+from trackan.data.release import SPLITS, load_release
+
+THRESHOLDS = tuple(round(0.50 + 0.05 * i, 2) for i in range(8))  # 0.50 ... 0.85
+CONF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05 ... 0.95
+
+
+class DetectScoreError(ValueError):
+    """Raised when detections and ground truth cannot be scored together."""
+
+
+def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Pairwise IoU of two ``(N, >=4)`` / ``(M, >=4)`` arrays of ``x1, y1, x2, y2`` boxes."""
+    if len(a) == 0 or len(b) == 0:
+        return np.zeros((len(a), len(b)))
+    lt = np.maximum(a[:, None, :2], b[None, :, :2])
+    rb = np.minimum(a[:, None, 2:4], b[None, :, 2:4])
+    inter = np.prod(np.clip(rb - lt, 0, None), axis=2)
+    area_a = np.prod(a[:, 2:4] - a[:, :2], axis=1)
+    area_b = np.prod(b[:, 2:4] - b[:, :2], axis=1)
+    union = area_a[:, None] + area_b[None, :] - inter
+    return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+
+
+def match_frame(gt: np.ndarray, det: np.ndarray, tau: float) -> tuple[int, int, int]:
+    """(TP, FP, FN) of one frame. ``det`` rows are ``x1, y1, x2, y2, score``."""
+    if len(det) == 0:
+        return 0, 0, len(gt)
+    det = det[np.argsort(-det[:, 4], kind="stable")]
+    ious = iou_matrix(det, gt)
+    taken = np.zeros(len(gt), dtype=bool)
+    tp = 0
+    for row in ious:
+        if len(gt) == 0:
+            break
+        candidates = np.where(taken, -1.0, row)
+        best = int(np.argmax(candidates))
+        if candidates[best] >= tau:
+            taken[best] = True
+            tp += 1
+    return tp, len(det) - tp, len(gt) - tp
+
+
+def f1_from_counts(tp: int, fp: int, fn: int) -> float:
+    """``2 TP / (2 TP + FP + FN)``, 0 when there is nothing to count."""
+    denominator = 2 * tp + fp + fn
+    return 2 * tp / denominator if denominator else 0.0
+
+
+def score_frames(
+    frames: Sequence[tuple[np.ndarray, np.ndarray]],
+    thresholds: Sequence[float] = THRESHOLDS,
+    conf: float = 0.0,
+) -> dict:
+    """Score ``(gt, det)`` frame pairs; return per-threshold F1/precision/recall and ``SD``."""
+    kept = [(gt, det[det[:, 4] >= conf] if len(det) else det) for gt, det in frames]
+    per_threshold = {}
+    for tau in thresholds:
+        tp = fp = fn = 0
+        for gt, det in kept:
+            a, b, c = match_frame(gt, det, tau)
+            tp, fp, fn = tp + a, fp + b, fn + c
+        per_threshold[f"{tau:.2f}"] = {
+            "F1": f1_from_counts(tp, fp, fn),
+            "precision": tp / (tp + fp) if tp + fp else 0.0,
+            "recall": tp / (tp + fn) if tp + fn else 0.0,
+            "TP": tp,
+            "FP": fp,
+            "FN": fn,
+        }
+    sd = float(np.mean([v["F1"] for v in per_threshold.values()]))
+    return {"SD": sd, "conf": conf, "thresholds": per_threshold}
+
+
+def _xyxy(rows) -> np.ndarray:
+    """(id, x, y, w, h, conf) rows -> (N, 5) x1, y1, x2, y2, conf."""
+    return np.asarray([(x, y, x + w, y + h, c) for _, x, y, w, h, c in rows], dtype=float).reshape(
+        (-1, 5)
+    )
+
+
+def load_frames(
+    release_roots: Sequence[str | Path],
+    split: str,
+    detections: str | Path,
+    limit: int | None = None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """``(gt, det)`` for every frame of the release chunks, detections read per chunk."""
+    chunks = sorted(
+        load_release(list(release_roots), split=split, check=False), key=lambda c: c.chunk_id
+    )[:limit]
+    if not chunks:
+        raise DetectScoreError(f"no chunks in split {split!r}")
+    frames = []
+    for chunk in chunks:
+        path = Path(detections) / f"{chunk.chunk_id}.txt"
+        if not path.is_file():
+            raise DetectScoreError(f"missing detections for sequence {chunk.chunk_id}: {path}")
+        by_frame = read_rows(path)
+        extra = sorted(f for f in by_frame if not 1 <= f <= chunk.frame_count)
+        if extra:
+            raise DetectScoreError(
+                f"{path}: frames {extra[:5]} outside 1..{chunk.frame_count} (wrong release?)"
+            )
+        for number, frame in enumerate(chunk.frames, start=1):
+            gt = np.asarray([(b.x, b.y, b.x + b.w, b.y + b.h) for b in frame.boxes], dtype=float)
+            frames.append((gt.reshape((-1, 4)), _xyxy(by_frame.get(number, []))))
+    return frames
+
+
+def format_table(result: dict) -> str:
+    """Plain-text table: F1, precision and recall per IoU threshold, then the mean F1."""
+    lines = [f"{'IoU':>6}  {'F1':>7}  {'prec':>7}  {'recall':>7}  {'TP':>8}  {'FP':>8}  {'FN':>8}"]
+    for tau, v in result["thresholds"].items():
+        lines.append(
+            f"{tau:>6}  {v['F1']:7.4f}  {v['precision']:7.4f}  {v['recall']:7.4f}  "
+            f"{v['TP']:8d}  {v['FP']:8d}  {v['FN']:8d}"
+        )
+    lines.append(
+        f"SD (mean F1 over {len(result['thresholds'])} IoU thresholds) = {result['SD']:.4f}"
+    )
+    lines.append(f"confidence cut-off: {result['conf']}")
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--release-root", nargs="+", required=True)
+    parser.add_argument("--split", default="validate", choices=SPLITS)
+    parser.add_argument("--detections", required=True, type=Path, help="DIR of <chunk>.txt files")
+    parser.add_argument("--conf", type=float, default=0.5, help="confidence cut-off (default 0.5)")
+    parser.add_argument(
+        "--thresholds",
+        type=float,
+        nargs="+",
+        default=list(THRESHOLDS),
+        help="IoU thresholds (default: 0.50 to 0.85 step 0.05)",
+    )
+    parser.add_argument(
+        "--sweep-conf", action="store_true", help="also report the best cut-off on a 0.05 grid"
+    )
+    parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    parser.add_argument("--json", type=Path, help="also write the result to this JSON file")
+    args = parser.parse_args(argv)
+    try:
+        frames = load_frames(args.release_root, args.split, args.detections, args.max_sequences)
+    except (DetectScoreError, OSError, ValueError) as exc:
+        sys.exit(f"error: {exc}")
+    result = score_frames(frames, args.thresholds, args.conf)
+    print(format_table(result))
+    if args.sweep_conf:
+        sweep = {c: score_frames(frames, args.thresholds, c)["SD"] for c in CONF_GRID}
+        best = max(sweep, key=sweep.get)
+        print(
+            f"best SD on the confidence grid: {sweep[best]:.4f} at conf {best} (tune on validate)"
+        )
+        result["sweep"] = {"SD_by_conf": sweep, "best_conf": best, "best_SD": sweep[best]}
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

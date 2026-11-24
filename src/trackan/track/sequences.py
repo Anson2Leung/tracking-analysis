@@ -54,8 +54,13 @@ def _read_manifest(root: Path) -> dict:
     return manifest
 
 
-def release_chunks(roots: Sequence[str | Path], split: str) -> list[tuple[str, list[Path]]]:
-    """Chunk id and ordered frame paths of every chunk in ``split``, read from the manifests."""
+def release_chunks(
+    roots: Sequence[str | Path], split: str, limit: int | None = None
+) -> list[tuple[str, list[Path]]]:
+    """Chunk id and ordered frame paths of every chunk in ``split``, read from the manifests.
+
+    ``limit`` keeps only the first N chunks by chunk id (for smoke runs).
+    """
     out: list[tuple[str, list[Path]]] = []
     seen: set[str] = set()
     for root in map(Path, roots):
@@ -70,4 +75,4 @@ def release_chunks(roots: Sequence[str | Path], split: str) -> list[tuple[str, l
             out.append((chunk_id, [folder / f["image"] for f in entry["frames"]]))
     if not out:
         raise ValueError(f"no chunks in split {split!r} of {', '.join(map(str, roots))}")
-    return sorted(out)
+    return sorted(out)[:limit]

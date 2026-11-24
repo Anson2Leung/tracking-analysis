@@ -29,6 +29,7 @@ trackan-yolox-bytetrack = "trackan.track.yolox_bytetrack:main"
 trackan-run-tracker = "trackan.track.run_tracker:main"
 trackan-write-detections = "trackan.track.write_detections:main"
 trackan-score-track = "trackan.score.track:main"
+trackan-score-detect = "trackan.score.detect:main"
 trackan-prepare-rfdetr = "trackan.track.baseline.prepare_rfdetr_dataset:main"
 trackan-train-rfdetr = "trackan.track.baseline.train_rfdetr:main"
 
