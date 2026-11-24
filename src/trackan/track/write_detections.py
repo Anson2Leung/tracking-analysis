@@ -9,8 +9,8 @@ with ``python -m trackan.score.track`` after tracking.
 Sequences are the chunks of ``--release-root`` (named by chunk id, so output scores directly
 against the same release) or ``--sequence NAME=IMAGE_DIR`` (frames sorted by filename).
 
-``--detector`` is ``yolox`` (default) or ``package.module:factory`` for any other model; see
-``trackan.track.detector_backends``. Extra factory arguments go in ``--param key=value``.
+``--detector`` is ``yolox`` (default), ``rfdetr`` or ``package.module:factory`` for any other
+model; see ``trackan.track.detector_backends``. Extra factory arguments go in ``--param key=value``.
 
     PYTHONPATH=/home/ansonl32/YOLOX python -m trackan.track.write_detections \\
       --release-root data/shard_4 --split validate --out runs/dets \\
@@ -113,11 +113,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="ordered frame directory (instead of --release-root); repeatable",
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for det files")
-    parser.add_argument("--detector", default="yolox", help="yolox or package.module:factory")
+    parser.add_argument(
+        "--detector", default="yolox", help="yolox, rfdetr or package.module:factory"
+    )
     parser.add_argument("--exp-file", help="yolox: experiment file")
-    parser.add_argument("--checkpoint", help="yolox: checkpoint (.pth)")
-    parser.add_argument("--device", help="yolox: torch device, for example cuda:0")
-    parser.add_argument("--conf", type=float, help="yolox: confidence threshold (default: exp)")
+    parser.add_argument("--checkpoint", help="yolox or rfdetr: trained checkpoint (.pth)")
+    parser.add_argument("--device", help="torch device, for example cuda:0")
+    parser.add_argument(
+        "--conf", type=float, help="confidence floor (yolox default: exp; rfdetr default: 0.05)"
+    )
     parser.add_argument("--nms", type=float, help="yolox: NMS threshold (default: exp)")
     parser.add_argument("--test-size", type=int, help="yolox: square input size (default: exp)")
     parser.add_argument("--fp16", action="store_true", default=None, help="yolox: half precision")
@@ -147,6 +151,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             params[key] = getattr(args, key)
     if args.detector == "yolox" and not (params.get("exp_file") and params.get("checkpoint")):
         parser.error("the yolox detector needs --exp-file and --checkpoint")
+    if args.detector == "rfdetr" and not params.get("checkpoint"):
+        parser.error("the rfdetr detector needs --checkpoint")
 
     try:
         sequences = (

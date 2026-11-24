@@ -12,6 +12,7 @@ prepare it, train, and write det files with the trained model.
 | 3 | Train YOLOX-S | `train_yolox.slurm <step 2 output>` |
 | 4 | Checkpoint to start from | `get_yolox_checkpoint.sh` |
 | 5 | Write det files with the trained model | `python -m trackan.track.write_detections` (see below) |
+| RF-DETR | Same data, RF-DETR Small instead of YOLOX-S | `prepare_rfdetr_dataset.py`, `train_rfdetr.slurm` (see [RF-DETR](#rf-detr)) |
 
 Both data routes end in the same layout, so steps 3 and 5 do not depend on the route:
 
@@ -338,3 +339,29 @@ whole check/oracle/detect/track/score sequence also runs as one Slurm job with
 
 [Koa partition information]: https://uhawaii.atlassian.net/wiki/spaces/HPC/pages/430407770/The+Basics+Partition+Information+on+Koa
 [Koa GPU request instructions]: https://uhawaii.atlassian.net/wiki/spaces/HPC/pages/430407800/How+to+Request+GPUs+on+Koa
+
+## RF-DETR
+
+RF-DETR trains on the same FishTrack23 data as YOLOX-S, so the two detectors can be compared
+(see the comparison in [`../README.md`](../README.md)). It needs the training environment
+(`uv sync --extra detect`) and a GPU.
+
+**1. Convert** the YOLOX COCO tree (the output of step 2 above) to RF-DETR's `train/` and
+`valid/` layout. Images are symlinked, not copied; `--copy` copies them:
+
+    uv run python -m trackan.track.baseline.prepare_rfdetr_dataset /path/to/fishtrack23_coco       --out /path/to/fishtrack23_rfdetr
+
+**2. Train** RF-DETR Small (same options style as `train_yolox.slurm`):
+
+    sbatch src/trackan/track/baseline/train_rfdetr.slurm /path/to/fishtrack23_rfdetr
+    bash src/trackan/track/baseline/train_rfdetr.slurm --submit /path/to/fishtrack23_rfdetr 12345678
+
+Settings are environment variables: `SIZE` (nano, small, medium, base), `EPOCHS`, `BATCH_SIZE`,
+`GRAD_ACCUM`, `LR`, `OUT_DIR`, `PRETRAIN`, `RESUME_CKPT`, `TRAIN_ARGS`; pass them with
+`sbatch --export=ALL,EPOCHS=50,...`. The default effective batch is 8 x 2 = 16. The best
+weights are `$OUT_DIR/checkpoint_best_total.pth`.
+
+**3. Write det files** with the trained model (the confidence floor defaults to 0.05; RF-DETR
+has no NMS, so its scores are not on the same scale as YOLOX's):
+
+    uv run python -m trackan.track.write_detections --release-root data/shard_4 --split validate       --out runs/rfdetr/dets --detector rfdetr --checkpoint /path/to/checkpoint_best_total.pth       --device cuda:0

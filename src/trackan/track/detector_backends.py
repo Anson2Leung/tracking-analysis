@@ -9,6 +9,9 @@ called as ``factory(**params)`` once and returns the detector::
     def factory(weights: str, device: str = "cpu", **params):
         return MyDetector(weights, device)
 
+The built-in ``rfdetr`` detector wraps the ``rfdetr`` package (``--checkpoint`` is a file
+trained by ``trackan.track.baseline.train_rfdetr``).
+
 The built-in ``yolox`` detector uses the Megvii YOLOX package (the one used for training) with
 the same preprocessing as its evaluation, so it sees the same inputs as at training time. It
 does not import any tracker, so it runs in the training environment.
@@ -23,7 +26,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-BUILTIN = ("yolox",)
+BUILTIN = ("yolox", "rfdetr")
 
 
 def parse_value(text: str) -> int | float | bool | str:
@@ -144,10 +147,56 @@ class YoloxDetector:
         return clip_boxes(boxes_from_yolox(output, ratio), height, width)
 
 
+class RfdetrDetector:
+    """RF-DETR detector loaded from a checkpoint trained with ``train_rfdetr``.
+
+    RF-DETR has no NMS and no objectness, so ``score`` is the class probability of each
+    query. ``conf`` is a floor; keep it low (0.05) and let the tracker choose its threshold.
+    """
+
+    def __init__(
+        self,
+        checkpoint: str,
+        device: str | None = None,
+        conf: float | None = None,
+        **_,
+    ):
+        try:
+            import rfdetr
+        except ImportError as exc:
+            raise RuntimeError(
+                "rfdetr is not importable. Run in the training environment "
+                "(uv sync --extra detect)."
+            ) from exc
+        self.conf = 0.05 if conf is None else conf
+        kwargs = {"device": device} if device else {}
+        # The model class and class count are read from the checkpoint itself.
+        self.model = rfdetr.RFDETR.from_checkpoint(checkpoint, **kwargs)
+
+    def detect(self, image: np.ndarray) -> np.ndarray:
+        """BGR ``(H, W, 3)`` uint8 image -> ``(N, 5)`` ``x1, y1, x2, y2, score``."""
+        height, width = image.shape[:2]
+        rgb = np.ascontiguousarray(image[:, :, ::-1])
+        detections = self.model.predict(rgb, threshold=self.conf)
+        return boxes_from_rfdetr(detections, height, width)
+
+
+def boxes_from_rfdetr(detections, height: int, width: int) -> np.ndarray:
+    """A ``supervision.Detections`` (``xyxy``, ``confidence``) to clipped ``(N, 5)`` boxes."""
+    xyxy = np.asarray(getattr(detections, "xyxy", np.empty((0, 4))), dtype=float).reshape((-1, 4))
+    if len(xyxy) == 0:
+        return np.empty((0, 5))
+    scores = getattr(detections, "confidence", None)
+    scores = np.ones(len(xyxy)) if scores is None else np.asarray(scores, dtype=float)
+    return clip_boxes(np.column_stack([xyxy, scores]), height, width)
+
+
 def build_detector(spec: str, **params) -> object:
-    """Build the detector named by ``spec`` (``yolox`` or ``package.module:factory``)."""
+    """Build the detector named by ``spec``: ``yolox``, ``rfdetr`` or ``package.module:factory``."""
     if spec == "yolox":
         return YoloxDetector(**params)
+    if spec == "rfdetr":
+        return RfdetrDetector(**params)
     if ":" in spec:
         module_name, _, attr = spec.partition(":")
         try:

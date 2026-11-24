@@ -467,3 +467,12 @@ files in `scripts/`. After pulling, run `uv sync --extra detect` so the renamed
 commands are reinstalled (the `python -m ...` forms work without it).
 
 [ByteTrack installation instructions]: https://github.com/FoundationVision/ByteTrack#installation
+
+## Comparing detectors
+
+`run_tracking_test.slurm` runs every detector in `DETECTORS` (default `yolox rfdetr`) through
+the same tracker(s) and scores each: det files, tracks and scores go to
+`<OUT_DIR>/<detector>/{dets,tracks,scores}`, and `<OUT_DIR>/summary.txt` has one row per
+`detector/tracker` (plus the `oracle` upper bound). Set `CHECKPOINT`/`EXP_FILE` for YOLOX and
+`RFDETR_CHECKPOINT` for RF-DETR; run one detector with `DETECTORS=rfdetr`. The default tracker
+is ByteTrack; RF-DETR and YOLOX scores differ in scale, so check `track_thresh` for each.

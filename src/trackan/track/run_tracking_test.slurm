@@ -40,12 +40,15 @@ set -Eeuo pipefail
 #   RELEASE_ROOT     release root holding manifest.json (default: shard_4 of the clean data)
 #   SPLIT            release split to evaluate (default: validate)
 #   PYTHON_BIN       python of the environment with trackan installed (default: fishtrack23-env)
-#   YOLOX_REPO       Megvii YOLOX checkout, put on PYTHONPATH for the detect stage only
+#   DETECTORS        detectors to compare (default: "yolox rfdetr"); each writes its own
+#                    $OUT_DIR/<detector>/{dets,tracks,scores}
+#   YOLOX_REPO       Megvii YOLOX checkout, put on PYTHONPATH for the yolox detector only
 #   EXP_FILE         YOLOX experiment file     CHECKPOINT   trained checkpoint (best_ckpt.pth)
+#   RFDETR_CHECKPOINT  RF-DETR checkpoint (checkpoint_best_total.pth from train_rfdetr.slurm)
 #   BYTETRACK_REPO   ByteTrack checkout, put on PYTHONPATH for the bytetrack tracker only;
 #                    it also needs lap and cython_bbox installed in PYTHON_BIN's environment.
 #                    Unset or broken: bytetrack is skipped and the other trackers still run.
-#   TRACKERS         trackers to run (default: "iou bytetrack"; package.module:factory works)
+#   TRACKERS         trackers to run (default: "bytetrack"; "iou" and package.module:factory work)
 #   STAGES           stages to run (default: "check oracle detect track score")
 #   ORACLE_MIN_IDF1  oracle IDF1 below this fails the job (default: 0.95)
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
@@ -59,8 +62,10 @@ PYTHON_BIN="${PYTHON_BIN:-$SCRATCH/fishtrack23-env/bin/python}"
 YOLOX_REPO="${YOLOX_REPO:-/home/ansonl32/YOLOX}"
 EXP_FILE="${EXP_FILE:-$YOLOX_REPO/exps/example/custom/yolox_s-fishtrack23.py}"
 CHECKPOINT="${CHECKPOINT:-$SCRATCH/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth}"
+RFDETR_CHECKPOINT="${RFDETR_CHECKPOINT:-$SCRATCH/RFDETR_outputs/rfdetr_small-fishtrack23/checkpoint_best_total.pth}"
+DETECTORS="${DETECTORS:-yolox rfdetr}"
 BYTETRACK_REPO="${BYTETRACK_REPO:-}"
-TRACKERS="${TRACKERS:-iou bytetrack}"
+TRACKERS="${TRACKERS:-bytetrack}"
 STAGES="${STAGES:-check oracle detect track score}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.95}"
 DETECT_ARGS="${DETECT_ARGS:-}"
@@ -135,7 +140,7 @@ gpu_preflight() {
 [[ -f "$RELEASE_ROOT/manifest.json" ]] || die "no manifest.json in RELEASE_ROOT: $RELEASE_ROOT"
 mkdir -p "$OUT_DIR"
 echo "Output directory: $OUT_DIR"
-echo "Release: $RELEASE_ROOT ($SPLIT)   Stages: $STAGES   Trackers: $TRACKERS"
+echo "Release: $RELEASE_ROOT ($SPLIT)   Stages: $STAGES   Detectors: $DETECTORS   Trackers: $TRACKERS"
 
 # --- check ---------------------------------------------------------------------------------
 HAVE_BYTETRACK=0
@@ -153,10 +158,21 @@ print("trackan from:", trackan.__file__)
 print("trackeval ok")
 PY
   if want detect; then
-    [[ -f "$EXP_FILE" ]] || die "EXP_FILE not found: $EXP_FILE"
-    [[ -f "$CHECKPOINT" ]] || die "CHECKPOINT not found: $CHECKPOINT"
-    PYTHONPATH="$YOLOX_REPO" "$PYTHON_BIN" -c \
-      "import yolox.exp, yolox.utils; from yolox.data.data_augment import ValTransform"
+    for detector in $DETECTORS; do
+      case "$detector" in
+        yolox)
+          [[ -f "$EXP_FILE" ]] || die "EXP_FILE not found: $EXP_FILE"
+          [[ -f "$CHECKPOINT" ]] || die "CHECKPOINT not found: $CHECKPOINT"
+          PYTHONPATH="$YOLOX_REPO" "$PYTHON_BIN" -c \
+            "import yolox.exp, yolox.utils; from yolox.data.data_augment import ValTransform"
+          ;;
+        rfdetr)
+          [[ -f "$RFDETR_CHECKPOINT" ]] || die "RFDETR_CHECKPOINT not found: $RFDETR_CHECKPOINT"
+          "$PYTHON_BIN" -c "import rfdetr; print('rfdetr ok')"
+          ;;
+        *) die "unknown detector $detector (use yolox, rfdetr)" ;;
+      esac
+    done
     gpu_preflight
     GPU_CHECKED=1
   fi
@@ -180,14 +196,15 @@ import json
 import sys
 from pathlib import Path
 
+# One row per OUT_DIR/<detector>/scores/<tracker>.json, labelled detector/tracker.
 rows = []
-for path in sorted(Path(sys.argv[1]).glob("*.json")):
+for path in sorted(Path(sys.argv[1]).glob("*/scores/*.json")):
     combined = json.loads(path.read_text())["COMBINED"]
-    rows.append((path.stem, combined))
-print(f"{'tracker':<24}{'IDF1':>8}{'HOTA':>8}{'MOTA':>8}{'DetA':>8}{'AssA':>8}{'IDSW':>8}")
+    rows.append((f"{path.parent.parent.name}/{path.stem}", combined))
+print(f"{'detector/tracker':<28}{'IDF1':>8}{'HOTA':>8}{'MOTA':>8}{'DetA':>8}{'AssA':>8}{'IDSW':>8}")
 for name, c in rows:
     print(
-        f"{name:<24}{c['IDF1'] * 100:8.2f}{c['HOTA'] * 100:8.2f}{c['MOTA'] * 100:8.2f}"
+        f"{name:<28}{c['IDF1'] * 100:8.2f}{c['HOTA'] * 100:8.2f}{c['MOTA'] * 100:8.2f}"
         f"{c['DetA'] * 100:8.2f}{c['AssA'] * 100:8.2f}{c['IDSW']:8d}"
     )
 PY
@@ -214,49 +231,70 @@ fi
 
 # --- detect --------------------------------------------------------------------------------
 if want detect; then
-  step "detect: YOLOX det files (GPU)"
   [[ "$GPU_CHECKED" == 1 ]] || gpu_preflight
-  # shellcheck disable=SC2086
-  PYTHONPATH="${TORCH_OVERLAY:+$TORCH_OVERLAY:}$YOLOX_REPO" "$PYTHON_BIN" -m trackan.track.write_detections --release-root "$RELEASE_ROOT" \
-    --split "$SPLIT" --out "$OUT_DIR/dets" --skip-existing \
-    --exp-file "$EXP_FILE" --checkpoint "$CHECKPOINT" --device cuda:0 $DETECT_ARGS
+  for detector in $DETECTORS; do
+    step "detect: $detector det files (GPU)"
+    case "$detector" in
+      yolox)
+        # shellcheck disable=SC2086
+        PYTHONPATH="${TORCH_OVERLAY:+$TORCH_OVERLAY:}$YOLOX_REPO" "$PYTHON_BIN" \
+          -m trackan.track.write_detections --release-root "$RELEASE_ROOT" \
+          --split "$SPLIT" --out "$OUT_DIR/yolox/dets" --skip-existing \
+          --exp-file "$EXP_FILE" --checkpoint "$CHECKPOINT" --device cuda:0 $DETECT_ARGS
+        ;;
+      rfdetr)
+        # shellcheck disable=SC2086
+        PYTHONPATH="${TORCH_OVERLAY:+$TORCH_OVERLAY:}${PYTHONPATH:-}" "$PYTHON_BIN" \
+          -m trackan.track.write_detections --release-root "$RELEASE_ROOT" \
+          --split "$SPLIT" --out "$OUT_DIR/rfdetr/dets" --skip-existing \
+          --detector rfdetr --checkpoint "$RFDETR_CHECKPOINT" --device cuda:0 $DETECT_ARGS
+        ;;
+      *) die "unknown detector $detector (use yolox, rfdetr)" ;;
+    esac
+  done
 fi
 
 # --- track ---------------------------------------------------------------------------------
 if want track; then
-  [[ -d "$OUT_DIR/dets" ]] || die "no det files in $OUT_DIR/dets; run the detect stage first"
-  for tracker in $TRACKERS; do
-    name="${tracker//[:\/]/_}"
-    step "track: $tracker"
-    if [[ "$tracker" == "bytetrack" ]]; then
-      if [[ "$HAVE_BYTETRACK" != 1 ]]; then
-        echo "skipping bytetrack (not available)"
-        continue
+  for detector in $DETECTORS; do
+    [[ -d "$OUT_DIR/$detector/dets" ]] \
+      || die "no det files in $OUT_DIR/$detector/dets; run the detect stage first"
+    for tracker in $TRACKERS; do
+      name="${tracker//[:\/]/_}"
+      step "track: $detector + $tracker"
+      if [[ "$tracker" == "bytetrack" ]]; then
+        if [[ "$HAVE_BYTETRACK" != 1 ]]; then
+          echo "skipping bytetrack (not available)"
+          continue
+        fi
+        PYTHONPATH="$BYTETRACK_REPO" "$PYTHON_BIN" -m trackan.track.run_tracker \
+          --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/$detector/dets" \
+          --tracker bytetrack --out "$OUT_DIR/$detector/tracks/$name" --overwrite
+      else
+        "$PYTHON_BIN" -m trackan.track.run_tracker \
+          --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/$detector/dets" \
+          --tracker "$tracker" --out "$OUT_DIR/$detector/tracks/$name" --overwrite
       fi
-      PYTHONPATH="$BYTETRACK_REPO" "$PYTHON_BIN" -m trackan.track.run_tracker \
-        --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/dets" \
-        --tracker bytetrack --out "$OUT_DIR/tracks/$name" --overwrite
-    else
-      "$PYTHON_BIN" -m trackan.track.run_tracker \
-        --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/dets" \
-        --tracker "$tracker" --out "$OUT_DIR/tracks/$name" --overwrite
-    fi
+    done
   done
 fi
 
 # --- score ---------------------------------------------------------------------------------
 if want score; then
   step "score: HOTA / MOTA / IDF1"
-  [[ -d "$OUT_DIR/tracks" ]] || die "no tracks in $OUT_DIR/tracks; run the track stage first"
-  for tracks in "$OUT_DIR"/tracks/*/; do
-    name="$(basename "$tracks")"
-    echo "--- $name"
-    "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-      --tracks "$tracks" --json "$OUT_DIR/scores/$name.json"
+  for detector in $DETECTORS; do
+    [[ -d "$OUT_DIR/$detector/tracks" ]] \
+      || die "no tracks in $OUT_DIR/$detector/tracks; run the track stage first"
+    for tracks in "$OUT_DIR/$detector"/tracks/*/; do
+      name="$(basename "$tracks")"
+      echo "--- $detector / $name"
+      "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
+        --tracks "$tracks" --json "$OUT_DIR/$detector/scores/$name.json"
+    done
   done
   echo
   echo "Summary (combined over all sequences, percent):"
-  summarize "$OUT_DIR/scores" | tee "$OUT_DIR/summary.txt"
+  summarize "$OUT_DIR" | tee "$OUT_DIR/summary.txt"
 fi
 
 echo
