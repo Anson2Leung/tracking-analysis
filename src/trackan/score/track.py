@@ -1,0 +1,221 @@
+"""Score tracking output against ground truth with TrackEval (HOTA, MOTA, IDF1).
+
+Inputs are the tracking data and the ground truth:
+
+* ``--tracks DIR``: one file per sequence, ``DIR/<sequence>.txt`` in MOT format
+  (``frame,id,left,top,width,height,conf,...``), or ``DIR/<sequence>.json`` /
+  ``DIR/tracks.json`` with records ``{"sequence", "frame", "track_id", "bbox": [x, y, w, h]}``
+  (optional ``"score"``). Sequence names are the release chunk ids.
+* ground truth, either ``--release-root ROOT [ROOT ...]`` (built on the fly with
+  ``trackan.data.mot``) or ``--gt-root`` (an existing ``gt/mot_challenge`` folder).
+
+    uv run python -m trackan.score.track --release-root data/shard_4 --split validate \\
+      --tracks runs/tracks/iou
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import tempfile
+from collections import defaultdict
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+
+from trackan.data.mot import BENCHMARK, convert, write_tracker
+from trackan.data.release import SPLITS, load_release
+
+CLASS = "pedestrian"  # trackan.data.mot writes fish as class 1, which TrackEval calls pedestrian
+TRACKER = "tracker"
+COMBINED = "COMBINED"
+COLUMNS = ("HOTA", "DetA", "AssA", "MOTA", "IDF1", "IDSW")
+
+
+class ScoreError(ValueError):
+    """Raised when tracks and ground truth cannot be scored together."""
+
+
+def _trackeval():
+    """Import TrackEval with the NumPy aliases it still expects."""
+    for name, alias in (("float", float), ("int", int), ("bool", bool)):
+        if not hasattr(np, name):
+            setattr(np, name, alias)
+    try:
+        import trackeval
+    except ImportError as exc:
+        raise ScoreError("TrackEval is not installed; run `uv sync` (dev group)") from exc
+    return trackeval
+
+
+def seqmap_names(gt_root: Path, split: str) -> list[str]:
+    """Sequence names listed in the split's seqmap."""
+    seqmap = gt_root / "seqmaps" / f"{BENCHMARK}-{split}.txt"
+    if not seqmap.is_file():
+        raise ScoreError(
+            f"{seqmap}: no seqmap for split {split!r}; is --gt-root the mot_challenge folder?"
+        )
+    return [
+        line.strip() for line in seqmap.read_text(encoding="utf-8").splitlines()[1:] if line.strip()
+    ]
+
+
+def tracks_from_json(path: Path, out_dir: Path) -> list[Path]:
+    """Convert JSON track records into one MOT file per sequence in ``out_dir``."""
+    rows: dict[str, list[tuple]] = defaultdict(list)
+    records = json.loads(path.read_text(encoding="utf-8"))
+    for record in records:
+        try:
+            x, y, w, h = record["bbox"]
+            rows[str(record["sequence"])].append(
+                (
+                    int(record["frame"]),
+                    int(record["track_id"]),
+                    x,
+                    y,
+                    w,
+                    h,
+                    record.get("score", 1.0),
+                )
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ScoreError(f"{path}: bad track record {record!r}: {exc}") from exc
+    return [write_tracker(out_dir / f"{name}.txt", items) for name, items in rows.items()]
+
+
+def collect_tracks(tracks: Path, out_dir: Path) -> list[str]:
+    """Copy/convert every track file under ``tracks`` into ``out_dir`` as MOT text."""
+    if not tracks.is_dir():
+        raise ScoreError(f"--tracks is not a directory: {tracks}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    names = []
+    for path in sorted(tracks.iterdir()):
+        if path.suffix == ".txt":
+            shutil.copyfile(path, out_dir / path.name)
+            names.append(path.stem)
+        elif path.suffix == ".json":
+            names += [p.stem for p in tracks_from_json(path, out_dir)]
+    if not names:
+        raise ScoreError(f"{tracks}: no .txt or .json track files found")
+    return names
+
+
+def evaluate(gt_root: str | Path, trackers_root: str | Path, tracker: str, split: str) -> dict:
+    """Run TrackEval and return ``{sequence: {metric: value}}`` plus a ``COMBINED`` entry.
+
+    ``gt_root`` is the ``gt/mot_challenge`` folder written by ``trackan.data.mot`` and the
+    tracker files live at ``trackers_root/CDC-<split>/<tracker>/data/<sequence>.txt``.
+    """
+    trackeval = _trackeval()
+    gt_root, trackers_root = Path(gt_root), Path(trackers_root)
+    expected = seqmap_names(gt_root, split)
+    data_dir = trackers_root / f"{BENCHMARK}-{split}" / tracker / "data"
+    present = {p.stem for p in data_dir.glob("*.txt")} if data_dir.is_dir() else set()
+    missing = sorted(set(expected) - present)
+    if missing:
+        raise ScoreError(
+            f"{len(missing)} of {len(expected)} sequences have no track file in {data_dir}: "
+            f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''}. "
+            "Sequence names must equal the ground-truth chunk ids."
+        )
+    extra = sorted(present - set(expected))
+    if extra:
+        print(
+            f"warning: ignoring {len(extra)} track file(s) not in the seqmap: {extra[:5]}",
+            file=sys.stderr,
+        )
+
+    config = trackeval.Evaluator.get_default_eval_config()
+    quiet = ("PRINT_RESULTS", "PRINT_CONFIG", "OUTPUT_SUMMARY", "OUTPUT_DETAILED", "PLOT_CURVES")
+    config.update({k: False for k in quiet} | {"USE_PARALLEL": False, "TIME_PROGRESS": False})
+    dataset = trackeval.datasets.MotChallenge2DBox(
+        {
+            "GT_FOLDER": str(gt_root),
+            "TRACKERS_FOLDER": str(trackers_root),
+            "BENCHMARK": BENCHMARK,
+            "SPLIT_TO_EVAL": split,
+            "TRACKERS_TO_EVAL": [tracker],
+            "PRINT_CONFIG": False,
+        }
+    )
+    metrics = [
+        trackeval.metrics.HOTA({"PRINT_CONFIG": False}),
+        trackeval.metrics.CLEAR({"PRINT_CONFIG": False}),
+        trackeval.metrics.Identity({"PRINT_CONFIG": False}),
+    ]
+    results, _ = trackeval.Evaluator(config).evaluate([dataset], metrics)
+    raw = results["MotChallenge2DBox"][tracker]
+    scores = {}
+    for name, result in raw.items():
+        cls = result[CLASS]
+        scores["COMBINED" if name == "COMBINED_SEQ" else name] = {
+            "HOTA": float(np.mean(cls["HOTA"]["HOTA"])),
+            "DetA": float(np.mean(cls["HOTA"]["DetA"])),
+            "AssA": float(np.mean(cls["HOTA"]["AssA"])),
+            "MOTA": float(cls["CLEAR"]["MOTA"]),
+            "IDF1": float(cls["Identity"]["IDF1"]),
+            "IDSW": int(cls["CLEAR"]["IDSW"]),
+        }
+    return scores
+
+
+def format_table(scores: dict) -> str:
+    """Plain-text table, sequences first and the combined score last."""
+    names = sorted(n for n in scores if n != COMBINED) + ([COMBINED] if COMBINED in scores else [])
+    width = max(len(n) for n in names + ["sequence"])
+    lines = [f"{'sequence':<{width}}  " + "  ".join(f"{c:>6}" for c in COLUMNS)]
+    for name in names:
+        row = scores[name]
+        cells = [f"{row[c]:6d}" if c == "IDSW" else f"{row[c] * 100:6.2f}" for c in COLUMNS]
+        lines.append(f"{name:<{width}}  " + "  ".join(cells))
+    return "\n".join(lines)
+
+
+def score(
+    tracks: str | Path,
+    split: str,
+    release_roots: Sequence[str | Path] | None = None,
+    gt_root: str | Path | None = None,
+) -> dict:
+    """Score a directory of track files against a release or a prebuilt ground truth."""
+    if bool(release_roots) == bool(gt_root):
+        raise ScoreError("give exactly one of release roots and gt_root")
+    with tempfile.TemporaryDirectory(prefix="trackan-score-") as tmp:
+        tmp = Path(tmp)
+        if release_roots:
+            chunks = load_release(list(release_roots), split=split, check=False)
+            if not chunks:
+                raise ScoreError(f"no chunks in split {split!r}")
+            gt = convert(chunks, tmp / "gt")
+        else:
+            gt = Path(gt_root)
+        trackers_root = tmp / "trackers"
+        collect_tracks(Path(tracks), trackers_root / f"{BENCHMARK}-{split}" / TRACKER / "data")
+        return evaluate(gt, trackers_root, TRACKER, split)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--tracks", required=True, type=Path, help="directory of track files")
+    parser.add_argument(
+        "--release-root", nargs="+", help="release root(s) to build ground truth from"
+    )
+    parser.add_argument("--gt-root", type=Path, help="prebuilt gt/mot_challenge folder")
+    parser.add_argument("--split", default="validate", choices=SPLITS)
+    parser.add_argument("--json", type=Path, help="also write the scores to this JSON file")
+    args = parser.parse_args(argv)
+    try:
+        scores = score(args.tracks, args.split, args.release_root, args.gt_root)
+    except (ScoreError, OSError, ValueError) as exc:
+        sys.exit(f"error: {exc}")
+    print(format_table(scores))
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(scores, indent=1) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

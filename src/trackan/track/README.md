@@ -1,0 +1,469 @@
+# Tracking pipeline: trackers, det files and scoring
+
+This guide is for testing the **tracking side** of the pipeline: given
+detections, assign track IDs and score them against ground truth (HOTA, MOTA,
+IDF1). Detection itself belongs to another team's work; the hand-off between the
+two is simple: **one MOT det file per sequence**
+(`<sequence>.txt`, rows `frame,-1,left,top,width,height,conf`).
+
+Anything can produce those det files:
+
+- **Ground-truth boxes** (`run_tracker --from-release`): an oracle that shows the
+  best any tracker can do on perfect detections. Use this first to check the
+  tracking and scoring code itself.
+- **The detections of any detector**, including another team's, once written in
+  the det-file format (`write_detections` writes them for any model).
+- **The baseline YOLOX detector** trained on FishTrack23 (one `fish` class),
+  which gives realistic, imperfect detections to test trackers on. Its data
+  preparation and training live in [`baseline/`](baseline/README.md); skip it if
+  you already have det files.
+
+`yolox_bytetrack` is an older one-step path that runs YOLOX and ByteTrack
+together. Each sequence gets a fresh tracker. The IDs written are generated for
+that run; they are not the official annotation IDs.
+
+## Pipeline at a glance
+
+Tracking side (needs only det files and a release for ground truth):
+
+| Step | What | Command |
+| --- | --- | --- |
+| A | Det files: from ground truth, another detector, or the baseline | `run_tracker --from-release`, your own files, or `write_detections` |
+| B | Track the detections with any tracker | `python -m trackan.track.run_tracker` (ByteTrack, `iou`, or your own) |
+| C | Score the tracks | `python -m trackan.score.track` (HOTA, MOTA, IDF1) |
+
+The baseline YOLOX detector (get FishTrack23, prepare it, train, write det files
+with the trained model) is documented in [`baseline/README.md`](baseline/README.md).
+
+## What is where
+
+| File | What it does |
+| --- | --- |
+| `run_tracker.py` | Det files -> track files with any tracker (`trackan-run-tracker`). |
+| `trackers.py` | Tracker interface, the `iou` and `bytetrack` built-ins, the plug-in loader, and the loop that drives a tracker over a sequence. |
+| `write_detections.py` | Any detector -> det files (`trackan-write-detections`). |
+| `detector_backends.py` | Detector interface and the YOLOX backend used by `write_detections`. |
+| `sequences.py` | Shared helpers: ordered frames, `NAME=DIR` arguments, release chunk listing. |
+| `yolox_bytetrack.py`, `yolox_bytetrack.sh` | Older fused YOLOX + ByteTrack path (`trackan-yolox-bytetrack`). |
+| `run_tracking_test.slurm` | Koa runner: check, oracle, detect, track, score. |
+| `convert_coco.sh` | Manifest release -> COCO JSON (not specific to tracking). |
+| `baseline/` | The YOLOX baseline detector: data preparation, training, checkpoint. |
+
+Scoring lives in `trackan.score.track` (`src/trackan/score/track.py`).
+
+Dependencies run one way, and `tests/test_track_layout.py` enforces it:
+`trackan.data` -> `sequences` -> `run_tracker`, `write_detections` and
+`yolox_bytetrack`. `trackers` and `detector_backends` are leaves, nothing
+imports `yolox_bytetrack`, and `baseline/` imports no tracking module.
+
+## Before you start
+
+You need:
+
+- This project installed in a Python environment managed by `uv`. From the
+  repository root, run `uv sync` to create/sync the project environment.
+- For tracking with ByteTrack: the official ByteTrack/YOLOX code and its
+  dependencies installed in the same environment. Follow the [ByteTrack installation
+  instructions], including `cython_bbox`; `uv sync` alone does not install
+  ByteTrack. ByteTrack's `yolox` package must be importable in the project
+  environment.
+- Only for the optional baseline detector: the Megvii YOLOX checkout, a custom
+  experiment file and the pretrained checkpoint (see [Train on Koa](baseline/README.md#train-on-koa)).
+  The `iou` tracker and scoring need neither ByteTrack nor YOLOX.
+
+The project does not bundle ByteTrack or model weights. On an HPC system, follow
+the cluster's instructions for loading Python and CUDA modules and requesting a
+GPU allocation. Check whether compute nodes can access the network before
+downloading anything there.
+
+## Quick check of the tracking side
+
+No detector is needed to test that tracking and scoring work. Track the
+release's ground-truth boxes (an oracle) and score them; near-perfect scores
+mean the code path is sound, and any drop is down to the tracker.
+
+    python -m trackan.track.run_tracker --release-root /path/to/release \
+      --split validate --from-release --tracker iou --out runs/tracks/oracle_iou
+    python -m trackan.score.track --release-root /path/to/release \
+      --split validate --tracks runs/tracks/oracle_iou
+
+Then swap `--from-release` for `--detections DIR` (det files from any detector)
+to see how a tracker copes with real, imperfect detections.
+
+### Run the whole test on Koa with one script
+
+`run_tracking_test.slurm` runs the tracking-side test end to end and prints a
+summary table. Its stages are `check` (environment), `oracle` (ground-truth
+boxes, must score near 1.0), `detect` (YOLOX det files, needs a GPU), `track`
+(each tracker) and `score` (HOTA, MOTA, IDF1). Submit it from the repository
+root:
+
+    sbatch src/trackan/track/run_tracking_test.slurm /home/ansonl32/koa_scratch/runs/tracking-test
+
+The argument is the output directory (default
+`/home/ansonl32/koa_scratch/runs/tracking-test-<jobid>`). It creates:
+
+    <out>/oracle/{tracks,scores}   ground-truth boxes tracked and scored
+    <out>/dets/                    det files from the YOLOX model
+    <out>/tracks/<tracker>/        track files per tracker
+    <out>/scores/<tracker>.json    scores per tracker
+    <out>/summary.txt              combined IDF1 / HOTA / MOTA table
+
+Defaults match this guide's Koa paths (the `shard_4` release, the
+`fishtrack23-env` Python, the YOLOX checkout and `best_ckpt.pth`). Override with
+environment variables through `sbatch --export`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RELEASE_ROOT` | `shard_4` of the clean data | Release root with `manifest.json` and the split to score. |
+| `PYTHON_BIN` | `fishtrack23-env/bin/python` | Python with `trackan` installed (`uv sync --extra detect`). |
+| `CHECKPOINT`, `EXP_FILE`, `YOLOX_REPO` | trained fish model | Used by the detect stage only; YOLOX goes on `PYTHONPATH` just for that stage. |
+| `BYTETRACK_REPO` | unset | A ByteTrack checkout, on `PYTHONPATH` just for the `bytetrack` tracker. Also install `lap` and `cython_bbox` in the environment. Unset or broken: `bytetrack` is skipped and the other trackers still run. |
+| `TRACKERS` | `iou bytetrack` | Trackers to run; `package.module:factory` works. |
+| `STAGES` | `check oracle detect track score` | Stages to run, for example `"track score"` to re-track existing det files. |
+| `ORACLE_MIN_IDF1` | `0.95` | The job fails if the oracle scores below this. |
+| `DETECT_ARGS` | none | Extra arguments for `trackan.track.write_detections`, such as `--conf 0.05`. |
+
+For example, to include ByteTrack and re-run only tracking and scoring:
+
+    sbatch --export=ALL,STAGES="track score",BYTETRACK_REPO=/home/ansonl32/ByteTrack \
+      src/trackan/track/run_tracking_test.slurm /home/ansonl32/koa_scratch/runs/tracking-test
+
+To try just the code path with no GPU (oracle only), run on a login or
+interactive node:
+
+    STAGES="check oracle" bash src/trackan/track/run_tracking_test.slurm /tmp/tracking-oracle
+
+## Track from detections (any tracker)
+
+`trackan.track.run_tracker` starts **after** detection: it reads per-frame
+boxes (det files, or the ground truth), feeds them to a tracker and writes track
+files. It needs the ordered frames (only for their size; ByteTrack never uses
+pixels) and the boxes. It does not run a detector, so it works with the output
+of any detection model, including another team's. (`yolox_bytetrack.sh` is the
+older path that runs YOLOX and ByteTrack in one process and needs ByteTrack's
+`yolox`.)
+
+Boxes come from one of:
+
+- `--detections DIR`: one MOT det file per sequence, `DIR/<sequence>.txt`, rows
+  `frame,-1,left,top,width,height,conf` in original pixels. Frames without a
+  row have no detections. Produce them with your detector, with
+  [`trackan.track.write_detections`](#detector-plug-in-det-files-from-any-model) (any model,
+  including the baseline YOLOX), or with
+  `yolox_bytetrack.sh ... --save-detections DIR`, which also tracks with ByteTrack
+  in the same run.
+- `--from-release`: the release's ground-truth boxes with confidence 1.0, an
+  oracle upper bound for a tracker.
+
+Sequences are either the chunks of `--release-root` (names are chunk ids, so
+the output scores directly against the same release) or
+`--sequence NAME=IMAGE_DIR` (frames sorted by filename, detections in
+`DIR/NAME.txt`).
+
+    uv run python -m trackan.track.run_tracker \
+      --release-root /home/ansonl32/koa_scratch/fishtrack23_clean/data/shard_4 \
+      --split validate --detections runs/dets --tracker iou --out runs/tracks/iou
+
+`--tracker` selects the algorithm:
+
+| Tracker | Meaning |
+| --- | --- |
+| `bytetrack` (default) | ByteTrack (needs the ByteTrack `yolox` package). Options `--track-thresh`, `--track-buffer`, `--match-thresh`, `--fps`. |
+| `iou` | Dependency-free baseline: Hungarian matching on box IoU, no motion model. Options `--iou-thresh`, `--max-age`, `--min-score`. |
+| `package.module:factory` | Your own tracker. `factory(fps=..., **params)` returns a fresh tracker with `update(detections, image_hw, model_hw)` returning targets with `.track_id`, `.tlwh`, `.score` (the surface ByteTrack exposes). See `trackan/track/trackers.py`. |
+| `passthrough` | No tracking: the det files already carry track ids (column 2 `>= 0`) and are written out unchanged, for tracks produced elsewhere. |
+
+Each sequence gets a fresh tracker. Output is one MOT track file per sequence
+(`frame,id,left,top,width,height,conf,-1,-1,-1`), the same format
+`yolox_bytetrack.sh` writes. Add `--overwrite` to replace existing files.
+
+## Evaluate tracking
+
+`trackan.score.track` scores track files against ground truth with TrackEval and
+prints HOTA, DetA, AssA, MOTA, IDF1 and ID switches per sequence and combined.
+Matching is per frame by IoU against the ground truth, then identities are
+compared across frames, so it scores both the boxes and the track IDs.
+
+    uv run python -m trackan.score.track \
+      --release-root /home/ansonl32/koa_scratch/fishtrack23_clean/data/shard_4 \
+      --split validate --tracks runs/tracks/iou --json runs/scores/iou.json
+
+- `--tracks DIR`: `DIR/<sequence>.txt` MOT track files, or a JSON file of
+  records `{"sequence", "frame", "track_id", "bbox": [x, y, w, h]}` (optional
+  `"score"`), so output from any tracker can be scored.
+- Ground truth is built on the fly from `--release-root` (one or more release
+  roots), or taken from an existing `gt/mot_challenge` folder with `--gt-root`
+  (written by `python -m trackan.data.mot`).
+- Sequence names must equal the release chunk ids (for example `0101`). Missing
+  sequences are listed in the error. Only shard 4 has a `validate` split, so
+  bare chunk ids are unique when scoring it.
+- The `validate` split is also the YOLOX validation set that picks
+  `best_ckpt.pth`, so scores on it are slightly optimistic; this release has no
+  separate test split.
+
+### End to end with the baseline detector on Koa
+
+    SCRATCH=/home/ansonl32/koa_scratch
+    SHARD=$SCRATCH/fishtrack23_clean/data/shard_4
+
+    # 1. Write det files with the trained model (training environment, GPU node)
+    PYTHONPATH=/home/ansonl32/YOLOX $SCRATCH/fishtrack23-env/bin/python -m trackan.track.write_detections \
+      --release-root $SHARD --split validate --out $SCRATCH/runs/dets \
+      --exp-file /home/ansonl32/YOLOX/exps/example/custom/yolox_s-fishtrack23.py \
+      --checkpoint $SCRATCH/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth --device cuda:0
+
+    # 2. Track the same det files with any tracker (an environment with ByteTrack for bytetrack)
+    python -m trackan.track.run_tracker --release-root $SHARD \
+      --detections $SCRATCH/runs/dets --tracker bytetrack --out $SCRATCH/runs/tracks/bytetrack
+    python -m trackan.track.run_tracker --release-root $SHARD \
+      --detections $SCRATCH/runs/dets --tracker iou --out $SCRATCH/runs/tracks/iou
+
+    # 3. Score each tracker (the IDF1 column is Identity F1)
+    python -m trackan.score.track --release-root $SHARD --tracks $SCRATCH/runs/tracks/bytetrack
+    python -m trackan.score.track --release-root $SHARD --tracks $SCRATCH/runs/tracks/iou
+
+For an upper bound on any tracker, track the ground-truth boxes
+(`--from-release`) and score that; a tracker that cannot reach near-perfect
+scores on perfect boxes loses identities for tracking reasons, not detector
+reasons.
+
+## Detector plug-in: det files from any model
+
+`trackan.track.write_detections` is a small helper that writes det files; it is not the
+detection project itself. It runs a detector over frame
+sequences and writes one MOT det file per sequence (`<out>/<sequence>.txt`,
+rows `frame,-1,left,top,width,height,conf`, original pixels). It imports no
+tracker, so it runs in whichever environment the model needs; for the YOLOX
+model trained here that is the **training environment** with the Megvii YOLOX
+checkout on `PYTHONPATH`. It applies YOLOX's own evaluation preprocessing, so
+the detector sees the same inputs as at training time. Tracking and scoring then
+use the det files, in any environment (for example one with ByteTrack).
+
+Sequences are the chunks of `--release-root` (named by chunk id, so they score
+against the same release) or `--sequence NAME=IMAGE_DIR`.
+
+    PYTHONPATH=/home/ansonl32/YOLOX \
+      /home/ansonl32/koa_scratch/fishtrack23-env/bin/python -m trackan.track.write_detections \
+      --release-root /home/ansonl32/koa_scratch/fishtrack23_clean/data/shard_4 \
+      --split validate --out /home/ansonl32/koa_scratch/runs/dets \
+      --exp-file /home/ansonl32/YOLOX/exps/example/custom/yolox_s-fishtrack23.py \
+      --checkpoint /home/ansonl32/koa_scratch/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth \
+      --device cuda:0
+
+Run it on a GPU node. It prints progress every few seconds. `--skip-existing`
+continues an interrupted run, and `--overwrite` replaces existing files. Leave
+`--conf` at the experiment's low default (about 0.01) unless you have a reason:
+saved low-confidence boxes let the tracker choose its own threshold later
+(ByteTrack uses low-score boxes in a second matching pass).
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--release-root ROOT [...]` / `--sequence NAME=DIR` | one required | Chunks of a release, or named frame directories. |
+| `--split SPLIT` | `validate` | Release split to detect. |
+| `--out DIR` | Required | Directory for the det files. |
+| `--detector NAME` | `yolox` | `yolox` or `package.module:factory` (any model). |
+| `--exp-file`, `--checkpoint` | Required for `yolox` | Experiment file and checkpoint. |
+| `--device`, `--conf`, `--nms`, `--test-size`, `--fp16` | Experiment / `cpu` | YOLOX settings. |
+| `--param KEY=VALUE` | None | Extra argument for a custom detector factory (repeatable). |
+
+### Use another model
+
+A detector is any object with `detect(image) -> boxes`: the image is a BGR
+`(H, W, 3)` uint8 array and the boxes are an `(N, 5)` float array of
+`x1, y1, x2, y2, score` in original pixels. Point `--detector` at a factory that
+returns one, and pass its arguments with `--param`:
+
+    # my_models.py
+    def make(weights, device="cpu", **params):
+        return MyDetector(weights, device)
+
+    python -m trackan.track.write_detections --release-root ... --out runs/dets \
+      --detector my_models:make --param weights=model.pt --param device=cuda:0
+
+The det files are the hand-off: everything after them is model-independent.
+
+## Older fused path: YOLOX + ByteTrack (`yolox_bytetrack`)
+
+`yolox_bytetrack` runs YOLOX and ByteTrack together in one process, so it needs
+ByteTrack's own `yolox` package for both. The det-file route above
+([`write_detections`](#detector-plug-in-det-files-from-any-model) then
+[`run_tracker`](#track-from-detections-any-tracker)) keeps the two apart and is
+the recommended path.
+
+### Input frames
+
+Each `--sequence` points to a directory with image files directly inside it.
+Supported extensions are `.bmp`, `.jpeg`, `.jpg`, `.png`, and `.webp`.
+Filenames are sorted lexically, so use zero-padded frame numbers:
+
+    images/
+      000001.jpg
+      000002.jpg
+      000003.jpg
+
+Use a separate directory for every continuous video or chunk. The tracker
+starts over for each directory and cannot carry an identity between sequences.
+Inference reads images only; it does not read label files, annotations,
+ground-truth boxes, or starting track IDs. In the Google Drive release each
+chunk's `images/` folder is one sequence.
+
+### Run
+
+Run `yolox_bytetrack.sh` with one `--sequence NAME=IMAGE_DIRECTORY` for each
+independent video or chunk:
+
+    bash src/trackan/track/yolox_bytetrack.sh \
+      --sequence chunk_001=data/demo_001/participants/train/chunk_001/images \
+      --out runs/tracks/demo \
+      --exp-file /path/to/ByteTrack/exps/example/mot/yolox_x_mix_det.py \
+      --checkpoint /mnt/lustre/koa/scratch/<user_name>/fish_yolox.pth \
+      --device cuda:0
+
+The experiment file must match the checkpoint's architecture and class count.
+
+### Track with the fish model trained on Koa
+
+Use the same experiment file as training so the architecture and
+`num_classes = 1` match. YOLOX writes checkpoints to
+`<output_dir>/<exp_name>/`, so with the training script's output directory the
+fish checkpoint is normally
+`/home/ansonl32/koa_scratch/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth`
+(or `latest_ckpt.pth`); confirm the exact path on Koa. Run from the repository
+root with a GPU allocated:
+
+    bash src/trackan/track/yolox_bytetrack.sh \
+      --sequence shard4_0101=/home/ansonl32/koa_scratch/fishtrack23_clean/data/shard_4/validate/0101/images \
+      --out /home/ansonl32/koa_scratch/tracks \
+      --exp-file /home/ansonl32/YOLOX/exps/example/custom/yolox_s-fishtrack23.py \
+      --checkpoint /home/ansonl32/koa_scratch/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth \
+      --device cuda:0
+
+Two things to watch:
+
+- `trackan-yolox-bytetrack` imports `yolox.tracker.byte_tracker`, which exists only in
+  ByteTrack's `yolox` package, not in the Megvii checkout at
+  `/home/ansonl32/YOLOX`. Both install as `yolox`, so the environment that runs
+  `trackan-yolox-bytetrack` must resolve `yolox` to ByteTrack's copy (do not put
+  `/home/ansonl32/YOLOX` on `PYTHONPATH` for inference).
+- Chunk ids restart in every shard, so name sequences with the shard, for
+  example `shard4_0101`, to keep output names unique. To score the output, name
+  sequences by bare chunk id (`0101`) instead; see [Evaluate
+  tracking](#evaluate-tracking).
+
+### Inference options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--sequence NAME=IMAGE_DIRECTORY` | Required; repeatable | Sequence name for the output file and its ordered frame directory. Names must be unique simple filenames. |
+| `--out DIR` | Required | Directory for one MOTChallenge `.txt` output per sequence. |
+| `--exp-file FILE` | Required | YOLOX experiment Python file matching the checkpoint. |
+| `--checkpoint FILE` | Required | YOLOX checkpoint file. |
+| `--device DEVICE` | `cpu` | PyTorch device, such as `cpu` or `cuda:0`. |
+| `--overwrite` | Off | Replace existing output files for the requested sequences. |
+| `--fps N` | `30` | Sequence frame rate passed to ByteTrack; must be positive. |
+| `--conf VALUE` | Experiment setting | Override YOLOX detection confidence threshold. |
+| `--nms VALUE` | Experiment setting | Override YOLOX non-maximum suppression threshold. |
+| `--test-size N` | Experiment setting | Override inference input size with a square `N × N` size. |
+| `--track-thresh VALUE` | `0.5` | ByteTrack detection threshold for starting tracks. |
+| `--track-buffer N` | `30` | Number of frames to keep lost tracks available for matching. |
+| `--match-thresh VALUE` | `0.8` | ByteTrack matching threshold. |
+| `--save-detections DIR` | Off | Also save the YOLOX detections per sequence (MOT det files) so trackers can be re-run later; see [Track from detections](#track-from-detections-any-tracker). |
+
+Each output file contains MOTChallenge rows with columns
+`frame,id,left,top,width,height,confidence,-1,-1,-1`. Track IDs are local to
+that sequence. Frames without detections still advance the tracker; misses or
+tracker filtering can leave gaps in the output.
+
+## Interpreting results
+
+ByteTrack uses motion and bounding-box overlap; the standard implementation
+does not use a fish appearance or re-identification model. The output IDs are
+generated tracker IDs, not official `track_id` values. For TrackEval, place the
+sequence result under
+`TRACKERS_FOLDER/CDC-<split>/<tracker>/data/<sequence>.txt` alongside the
+matching ground truth generated by `trackan.data.mot`.
+
+## Convert release data to COCO (manifest-based)
+
+`convert_coco.sh` is a wrapper for the project's `coco.py` converter, separate
+from the YOLOX preparation above. It runs `python -m trackan.data.coco` with `uv`
+from the repository root and forwards the arguments unchanged.
+
+Each release root must contain a `manifest.json`. The manifest must reference
+chunk directories containing `annotations.json` and an `images/` directory
+with the referenced image files. Annotation records provide per-image
+bounding boxes and track IDs.
+
+    bash src/trackan/track/convert_coco.sh data/wave_1/participants --out runs/coco
+
+By default, the converter writes one COCO JSON file per selected split, such
+as `train.json` and `validate.json`, under the output directory. It does not
+copy images in this format. With `--rfdetr`, it writes a directory per selected
+split (normally `train/` and `valid/`) containing symlinked images and
+`_annotations.coco.json`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `ROOT [ROOT ...]` | Required | One or more release roots containing `manifest.json`. |
+| `--out DIR` | Required | Directory for generated COCO JSON and, with `--rfdetr`, image links. |
+| `--splits SPLIT [...]` | `train validate` | Include selected splits: `train`, `validate`, or `test`. |
+| `--waves WAVE [...]` | All waves | Keep only the named waves when roots contain multiple waves. |
+| `--exclude ID [...]` | None | Exclude chunk, recording, or video IDs. |
+| `--rfdetr` | Off | Write RF-DETR split folders (normally `train/` and `valid/`) with linked images and COCO annotations. |
+| `--overwrite` | Off | Replace existing COCO output at the destination. |
+
+Pass roots before the options, for example:
+
+    bash src/trackan/track/convert_coco.sh data/wave_1/participants data/wave_2/participants --splits train validate --out runs/coco
+
+## Renamed files and commands
+
+Files in `src/trackan/track/` were renamed so each name says what the file does.
+Old names no longer work.
+
+| Old | New |
+| --- | --- |
+| `track_detections.py` (`trackan.track.track_detections`, `trackan-track-dets`) | `run_tracker.py` (`trackan.track.run_tracker`, `trackan-run-tracker`) |
+| `detect.py` (`trackan.track.detect`, `trackan-detect`) | `write_detections.py` (`trackan.track.write_detections`, `trackan-write-detections`) |
+| `detectors.py` (`trackan.track.detectors`) | `detector_backends.py` (`trackan.track.detector_backends`) |
+| `inference.py` (`trackan.track.inference`, `trackan-track`) | `yolox_bytetrack.py` (`trackan.track.yolox_bytetrack`, `trackan-yolox-bytetrack`) |
+| `run_inference.sh` | `yolox_bytetrack.sh` |
+| `test_tracking.slurm` | `run_tracking_test.slurm` |
+| `convert_fishtrack23.py` / `.slurm` | `baseline/convert_viame_dive.py` / `.slurm` |
+| `prepare_fishtrack23_yolox.py` (`trackan.track.prepare_fishtrack23_yolox`) | `baseline/prepare_drive_release.py` (`trackan.track.baseline.prepare_drive_release`) |
+| `train_fishtrack23.slurm` | `baseline/train_yolox.slurm` |
+| `get_YOLOX_model.sh` | `baseline/get_yolox_checkpoint.sh` |
+| `yolox_s.py` | `baseline/example_exp_yolox_s.py` |
+| (new) | `sequences.py` |
+
+Helpers moved with them: `image_paths`, `parse_sequence_arg` (was
+`_sequence_arg`) and `release_chunks` (was `detect.release_sequences`) are in
+`sequences.py`; `load_bytetrack` (was `_load_bytetrack`) and `track_sequence`
+are in `trackers.py`; in `run_tracker.py`, `release_inputs` and `image_inputs`
+were `release_sequences` and `image_sequences`.
+
+Commands that changed:
+
+| Old | New |
+| --- | --- |
+| `python -m trackan.track.track_detections ...` | `python -m trackan.track.run_tracker ...` |
+| `python -m trackan.track.detect ...` | `python -m trackan.track.write_detections ...` |
+| `python -m trackan.track.prepare_fishtrack23_yolox ...` | `python -m trackan.track.baseline.prepare_drive_release ...` |
+| `bash src/trackan/track/run_inference.sh ...` / `trackan-track ...` | `bash src/trackan/track/yolox_bytetrack.sh ...` / `trackan-yolox-bytetrack ...` |
+| `sbatch src/trackan/track/train_fishtrack23.slurm ...` | `sbatch src/trackan/track/baseline/train_yolox.slurm ...` |
+| `sbatch src/trackan/track/convert_fishtrack23.slurm ...` | `sbatch src/trackan/track/baseline/convert_viame_dive.slurm ...` |
+| `sbatch src/trackan/track/test_tracking.slurm ...` | `sbatch src/trackan/track/run_tracking_test.slurm ...` |
+| `bash src/trackan/track/get_YOLOX_model.sh ...` | `bash src/trackan/track/baseline/get_yolox_checkpoint.sh ...` |
+
+Tests were renamed to match: `test_track_detections.py` -> `test_run_tracker.py`,
+`test_track_detect.py` -> `test_write_detections.py`, `test_track_inference.py`
+-> `test_yolox_bytetrack.py`, `test_track_pipeline.py` ->
+`test_bytetrack_oracle.py`, `test_prepare_fishtrack23_yolox.py` ->
+`test_prepare_drive_release.py`.
+
+Unchanged: `convert_coco.sh`, `trackan.score.track` (`trackan-score-track`), and the
+files in `scripts/`. After pulling, run `uv sync --extra detect` so the renamed
+commands are reinstalled (the `python -m ...` forms work without it).
+
+[ByteTrack installation instructions]: https://github.com/FoundationVision/ByteTrack#installation

@@ -1,0 +1,206 @@
+# tracking-analysis
+
+Compares detectors (YOLOX-S, RF-DETR Small) as the front end of a multi-object
+tracking pipeline for underwater fish video: train each detector on FishTrack23,
+write detections, track them with ByteTrack, and score the tracks (HOTA, MOTA, IDF1).
+More trackers are planned.
+
+Started as a copy of the CDC 2026 Fish Challenge team code
+(uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
+renamed from `cdc` to `trackan`.
+
+## Setup
+
+Install uv (https://docs.astral.sh/uv/), then from the repo root:
+
+    uv sync                    # light install: data, tracking, scoring, tests
+    uv sync --extra detect     # GPU machines: adds torch, ultralytics, rfdetr
+
+Python 3.11 is pinned in .python-version, and uv.lock pins every package.
+
+## Data
+
+The official data is never committed. Keep the download outside the repo,
+or in the top-level data/ folder, which git ignores:
+
+    data/<wave>/participants/manifest.json
+    data/<wave>/participants/train/<chunk>/images/*.jpg
+    data/<wave>/participants/train/<chunk>/annotations.json
+
+The format is described in the organizers' helper repo:
+https://github.com/Lukas-Moroz/fish-tracking-coco-tools (docs/DATA_FORMAT.md).
+
+The FishTrack23 Girder downloader also requires an explicit destination:
+
+    uv run --with girder-client python scripts/downloadfishtrack.py --out /scratch/user/fishtrack23
+    sbatch scripts/download_viame.slurm /scratch/user/fishtrack23
+
+The preprocessed FishTrack23 release (zipped shards on Google Drive) is unzipped with
+`scripts/unzip_fishtrack23.py` and converted for YOLOX training as described in
+[the baseline guide](src/trackan/track/baseline/README.md#route-2-preprocessed-release-from-google-drive).
+
+### Community Fish Detection Dataset (LILA)
+
+The LILA Community Fish Detection Dataset is separate from the competition
+release above. Download its metadata and images to a local folder (the full
+image collection is very large; `--prefix` can restrict the S3 image key
+prefix, and `--metadata-only` skips images):
+
+    uv run python scripts/download_community_fish.py --out /scratch/user/community-fish --metadata-only
+    uv run python scripts/download_community_fish.py --out /scratch/user/community-fish
+    uv run python scripts/download_community_fish.py --out /scratch/user/community-fish --2prefix marine_detect
+
+Image downloading uses the AWS CLI to sync the public LILA S3 bucket and can
+resume an interrupted download. The metadata ZIP is downloaded separately.
+The scripts do not download images unless requested by running without
+`--metadata-only`.
+
+On a SLURM cluster with `uv` and the AWS CLI available, pass the destination
+as the first job argument. The job uses `aws` if it is already on `PATH`, and
+otherwise tries `module load awscli`. Module names vary by cluster; if that
+name is unavailable, use `module spider awscli` to find the cluster's AWS CLI
+module and load it before submitting:
+
+    module load tools/awscli/2.17.54-GCCcore-13.2.0
+    sbatch scripts/download_community_fish.slurm /scratch/$USER/community-fish
+
+Additional downloader options can follow the destination, such as `--prefix
+marine_detect`. The job writes `download_lila_<job-id>.log` and `.err` in the
+submit directory.
+
+Convert the downloaded metadata and images into a detector-ready COCO or
+Ultralytics YOLO directory. Conversion always selects a single `fish` class.
+COCO JSON files are written per split, and image files are symlinked unless
+`--copy-images` is specified:
+
+    uv run python -m trackan.data.community_fish data/community-fish/community_fish_detector_20261029.json.zip --images data/community-fish/images --out data/community-fish-coco --format coco
+    uv run python -m trackan.data.community_fish data/community-fish/community_fish_detector_20261029.json.zip --images data/community-fish/images --out data/community-fish-yolo --format yolo
+
+If the metadata archive contains multiple JSON files, pass the desired archive
+path with `--member`. Converted images use the split in their COCO `split`
+field, a split directory, or filename suffix (`train`, `val`/`valid`, or
+`test`), in that order; filenames without a split marker go into `train`. Use
+`--overwrite` only when replacing a generated output directory. Source and
+output image directories must not overlap. The original LILA files and
+category names are described at
+https://lila.science/datasets/community-fish-detection-dataset/.
+
+For development and tests, build the public synthetic example:
+
+    scripts/build_synthetic.sh   # writes data/demo_001/participants
+
+Convert the train and validate chunks to an Ultralytics YOLO dataset
+(images are symlinked, labels written, plus data/yolo/dataset.yaml):
+
+    uv run python -m trackan.data.yolo data/<wave>/participants --out data/yolo
+
+Pass several release roots to merge waves. Options: --splits, --waves,
+--exclude (chunk, recording or video ids to hold out), --copy to copy
+images instead of symlinking, --overwrite to replace an existing dataset.
+Then train with, for example, yolo detect train data=data/yolo/dataset.yaml.
+
+Convert to COCO detection JSON, one file per split (data/coco/train.json,
+data/coco/validate.json), used as ground truth for mAP scoring:
+
+    uv run python -m trackan.data.coco data/<wave>/participants --out data/coco
+
+Image ids are the 8-digit VVCCSFFF filename as an integer, so they are the
+same on every run. Images carry chunk_id and frame, annotations carry
+track_id. Add --rfdetr to write the layout RF-DETR trains from instead
+(train/ and valid/ folders, each with _annotations.coco.json and symlinked
+images), then train with RFDETRNano().train(dataset_dir="data/coco").
+--splits, --waves, --exclude and --overwrite work as for YOLO.
+
+Convert every chunk to MOTChallenge ground truth for TrackEval, one
+sequence per chunk:
+
+    uv run python -m trackan.data.mot data/<wave>/participants --out data/mot
+
+This writes data/mot/gt/mot_challenge/CDC-<split>/<chunk>/ with
+seqinfo.ini, gt/gt.txt and gt/id_map.json (MOT id to official track_id;
+ids are 1..n per chunk in track_id order), plus seqmaps/CDC-<split>.txt.
+trackan.data.mot.write_tracker writes tracker output in the matching format
+(frame, id, left, top, width, height, conf, -1, -1, -1).
+
+What TrackEval (trackeval/datasets/mot_challenge_2d_box.py, commit 12c8791)
+does with these files, and the settings that follow:
+
+- Column 7 of gt is a flag and rows with 0 are dropped, column 8 is the
+  class and only class 1 (pedestrian) is scored. We write 1, 1, 1, so fish
+  are scored as pedestrian. Use CLASSES_TO_EVAL ["pedestrian"].
+- The frame column must be a whole number from 1 to seqLength, and
+  seqLength is read from seqinfo.ini.
+- Use GT_FOLDER data/mot/gt/mot_challenge, BENCHMARK "CDC" and
+  SPLIT_TO_EVAL "train" or "validate". Tracker files go in
+  TRACKERS_FOLDER/CDC-<split>/<tracker>/data/<chunk>.txt.
+- TrackEval still uses np.float, np.int and np.bool, which numpy 2
+  removed. Set them to float, int and bool before importing it
+  (see tests/test_mot.py).
+
+### Validate the loader-to-tracker pipeline
+
+`tests/test_track_pipeline.py` feeds each chunk's per-frame boxes from
+`load_release` to ByteTrack in the order the loader returns them, assigning a
+confidence of 1.0 because ground-truth boxes stand in for detections. It checks
+that every frame retains one tracker ID per official fish, maps those IDs back
+through `id_map.json`, writes output with `write_tracker`, and evaluates it
+with TrackEval. The expected result is near-perfect HOTA, CLEAR MOTA, and IDF1;
+this is a pipeline sanity check, not a tracking result.
+
+Install the project dev dependencies and the official ByteTrack checkout in the
+same environment, then run the synthetic example:
+
+    scripts/build_synthetic.sh
+    uv run pytest tests/test_track_pipeline.py -q
+
+The synthetic release defaults to `data/demo_001/participants`. To use a
+different synthetic release or include a real validate split, set either or
+both variables to release roots (directories containing `manifest.json`):
+
+    TRACKAN_SYNTHETIC_ROOT=/path/to/synthetic/participants TRACKAN_REAL_VALIDATE_ROOT=/path/to/real/participants uv run pytest tests/test_track_pipeline.py -q
+
+Both paths are optional and can be filled in on a machine that has the
+releases. The loader provides boxes but not detection confidence; the sanity
+test supplies confidence 1.0, while inference gets scores from YOLOX.
+Appearance features are not required or used by ByteTrack. The release manifest
+specifies 30 FPS and the loader validates it, though `Chunk` does not expose a
+frame-rate field. The test and inference CLI use 30 FPS by default, and the CLI
+can override it.
+
+Describe the train and validate data in numbers (counts per split and wave,
+box sizes and COCO size buckets, resolutions, motion and a constant
+velocity baseline, box overlap):
+
+    uv run python -m trackan.data.stats data/<wave>/participants
+
+This writes runs/stats/report.md and histogram PNGs. runs/ is ignored by
+git and the PNGs are built from official boxes, so keep them local. Only
+the aggregate tables may be shared.
+
+## Tests and lint
+
+    uv run pytest
+    uv run ruff check .
+    uv run ruff format .
+
+CI runs all three on every push to main and on every pull request.
+
+## Layout
+
+    src/trackan/data       loading the data, format converters (COCO, YOLO, MOT)
+    src/trackan/track      trackers, detector backends, det-file runner, Koa test scripts
+    src/trackan/track/baseline  detector training (YOLOX, RF-DETR) and data prep
+    src/trackan/score      tracking metrics (TrackEval: HOTA, MOTA, IDF1)
+    tests/                 pytest tests, run on the synthetic example
+    scripts/               data download and unzip helpers
+
+## Tracking
+
+See [the tracking guide](src/trackan/track/README.md) for testing the tracking side:
+tracking det files with ByteTrack or any other tracker, scoring the tracks
+(HOTA, MOTA, IDF1), and the one-script Koa test. The baseline detectors
+(data preparation and training) are in
+[the baseline guide](src/trackan/track/baseline/README.md).
+
+Files in `src/trackan/track/` were renamed; the old and new names are listed in
+[Renamed files and commands](src/trackan/track/README.md#renamed-files-and-commands).

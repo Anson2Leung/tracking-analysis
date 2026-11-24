@@ -1,0 +1,60 @@
+[project]
+name = "trackan"
+version = "0.1.0"
+description = "Detector comparison (YOLOX, RF-DETR) with MOT trackers for fish tracking"
+readme = "README.md"
+authors = [
+    { name = "Anson2Leung" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "ijson>=3.4.0",
+    "matplotlib>=3.10",
+    "numpy>=2.4.6",
+    "pillow>=13.0.0",
+    "scipy>=1.17.1",
+]
+[project.optional-dependencies]
+detect = [
+    "loguru>=0.7.2",
+    "ninja>=1.11",
+    "rfdetr[train]>=1.11.2",
+    "tabulate>=0.9.0",
+    "tensorboard>=2.14.0",
+    "torch>=2.14.1",
+]
+
+[project.scripts]
+trackan-yolox-bytetrack = "trackan.track.yolox_bytetrack:main"
+trackan-run-tracker = "trackan.track.run_tracker:main"
+trackan-write-detections = "trackan.track.write_detections:main"
+trackan-score-track = "trackan.score.track:main"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pycocotools>=2.0.11",
+    "pytest>=9.1.1",
+    "ruff>=0.17.1",
+    "trackeval",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]   # pycodestyle, pyflakes, import order, bugbear, pyupgrade
+
+[tool.uv.sources]
+trackeval = { git = "https://github.com/JonathonLuiten/TrackEval", rev = "12c8791b303e0a0b50f753af204249e622d0281a" }
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/download_community_fish.py" = ["E501"]  # long example commands in the docstring
+"src/trackan/data/community_fish.py" = ["E501"]
