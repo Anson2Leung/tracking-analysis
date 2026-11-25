@@ -20,6 +20,8 @@ SPLITS = (
 )  # "extra": the labeled detection/tracking supplement
 # What to do with a chunk that has no annotations.json: fail, leave it out, or read it as "no fish".
 MISSING_ANNOTATIONS = ("error", "skip", "empty")
+# What to do with a manifest frame whose image file is not on disk: fail, or drop the frame.
+MISSING_IMAGES = ("error", "skip")
 CENTER_TOL = 1e-3
 
 
@@ -109,6 +111,13 @@ def add_missing_annotations_argument(parser, default: str = "skip") -> None:
         default=default,
         help="chunks without annotations.json: error, skip them (default) or read as no fish",
     )
+    parser.add_argument(
+        "--missing-images",
+        choices=MISSING_IMAGES,
+        default=default,
+        help="manifest frames without an image file: error, or skip them (default); skipped "
+        "frames are dropped and the rest renumbered 1..N (the same in every tool)",
+    )
 
 
 def has_annotations(root: Path, entry: dict) -> bool:
@@ -133,27 +142,47 @@ def _read_boxes(cid: str, ann_path: Path, check: bool) -> dict[str, list[Box]]:
 
 
 def _read_frames(
-    cid: str, folder: Path, entry: dict, by_image: dict[str, list[Box]]
-) -> list[Frame]:
-    """Build frames in manifest order, popping their boxes from by_image."""
-    frames = []
+    cid: str,
+    folder: Path,
+    entry: dict,
+    by_image: dict[str, list[Box]],
+    skip_missing: bool = False,
+) -> tuple[list[Frame], int]:
+    """Build frames in manifest order, popping their boxes from by_image.
+
+    With ``skip_missing`` a frame whose image is not on disk is dropped, and the remaining
+    frames are renumbered 1..N (``source_number`` keeps the original). Returns the frames and
+    the number dropped.
+    """
+    frames, dropped = [], 0
     for f in entry["frames"]:
         path = folder / "images" / f["image"]
         if not path.is_file():
-            _fail(cid, f"missing image {path}", f["number"])
+            if not skip_missing:
+                _fail(cid, f"missing image {path}", f["number"])
+            by_image.pop(f["image"], None)
+            dropped += 1
+            continue
         with Image.open(path) as im:
             width, height = im.size
         boxes = by_image.pop(f["image"], [])
-        frames.append(Frame(f["number"], path.resolve(), f["source_number"], width, height, boxes))
-    return frames
+        number = len(frames) + 1 if skip_missing else f["number"]
+        frames.append(Frame(number, path.resolve(), f["source_number"], width, height, boxes))
+    return frames, dropped
 
 
 def _load_chunk(
-    root: Path, entry: dict, check: bool, default_wave: str = "", empty_ok: bool = False
-) -> Chunk:
+    root: Path,
+    entry: dict,
+    check: bool,
+    default_wave: str = "",
+    empty_ok: bool = False,
+    skip_images: bool = False,
+) -> tuple[Chunk, int]:
     """Load and optionally validate one manifest chunk entry.
 
-    ``empty_ok`` reads a chunk without annotations.json as having no boxes.
+    ``empty_ok`` reads a chunk without annotations.json as having no boxes; ``skip_images``
+    drops frames without an image file. Returns the chunk and the number of frames dropped.
     """
     cid = entry["chunk_id"]
     folder = root / entry["path"]
@@ -161,11 +190,11 @@ def _load_chunk(
         by_image: dict[str, list[Box]] = {}
     else:
         by_image = _read_boxes(cid, folder / "annotations.json", check)
-    frames = _read_frames(cid, folder, entry, by_image)
+    frames, dropped = _read_frames(cid, folder, entry, by_image, skip_images)
     if check and by_image:
         _fail(cid, f"annotations for images not in the manifest: {sorted(by_image)[:3]}")
-    if entry["frame_count"] != len(frames):
-        _fail(cid, f"frame_count {entry['frame_count']} but {len(frames)} frames listed")
+    if entry["frame_count"] != len(frames) + dropped:
+        _fail(cid, f"frame_count {entry['frame_count']} but {len(frames) + dropped} frames listed")
     chunk = Chunk(
         chunk_id=cid,
         recording_id=entry["recording_id"],
@@ -178,7 +207,7 @@ def _load_chunk(
     )
     if check:
         _check_chunk(chunk)
-    return chunk
+    return chunk, dropped
 
 
 def _check_chunk(chunk: Chunk) -> None:
@@ -206,16 +235,22 @@ def load_release(
     check: bool = True,
     progress: Callable[[int, int, Chunk], None] | None = None,
     missing_annotations: str = "error",
+    missing_images: str = "error",
 ) -> list[Chunk]:
     """Load every chunk of one or more release roots (one per wave), optionally one split.
 
     ``progress(done, total, chunk)`` is called after each chunk loads, if given.
     ``missing_annotations`` says what to do with a chunk that has no annotations.json:
     ``error`` (default) fails, ``skip`` leaves the chunk out (a warning counts them) and
-    ``empty`` loads it with no boxes.
+    ``empty`` loads it with no boxes. ``missing_images`` says what to do with a manifest frame
+    whose image file is absent: ``error`` (default) fails; ``skip`` drops the frame, renumbers the
+    rest 1..N and leaves out chunks that end up with no frames (a warning counts both).
     """
     if missing_annotations not in MISSING_ANNOTATIONS:
         raise ValueError(f"missing_annotations must be one of {MISSING_ANNOTATIONS}")
+    if missing_images not in MISSING_IMAGES:
+        raise ValueError(f"missing_images must be one of {MISSING_IMAGES}")
+    frames_dropped, chunks_emptied = 0, 0
     if isinstance(roots, (str, Path)):
         roots = [roots]
     chunks: dict[str, Chunk] = {}
@@ -236,13 +271,18 @@ def load_release(
             cid = entry["chunk_id"]
             if cid in chunks:
                 raise DatasetError(f"chunk {cid}: appears in more than one release root")
-            chunk = _load_chunk(
+            chunk, dropped = _load_chunk(
                 root,
                 entry,
                 check,
                 str(manifest.get("release_id", "")),
                 empty_ok=missing_annotations == "empty",
+                skip_images=missing_images == "skip",
             )
+            frames_dropped += dropped
+            if not chunk.frames:
+                chunks_emptied += 1
+                continue
             for f in chunk.frames:
                 key = (chunk.recording_id, f.source_number)
                 if key in frames_seen:
@@ -254,6 +294,12 @@ def load_release(
             chunks[cid] = chunk
             if progress is not None:
                 progress(done, len(entries), chunk)
+    if frames_dropped:
+        warnings.warn(
+            f"dropped {frames_dropped} manifest frames without an image file"
+            + (f" and {chunks_emptied} chunks left with no frames" if chunks_emptied else ""),
+            stacklevel=2,
+        )
     return sorted(chunks.values(), key=lambda c: c.chunk_id)
 
 
@@ -296,6 +342,7 @@ def main() -> None:
         args.split,
         check=not args.no_check,
         missing_annotations=args.missing_annotations,
+        missing_images=args.missing_images,
     )
     for c in chunks:
         f0 = c.frames[0]

@@ -75,11 +75,16 @@ def release_inputs(
     from_release: bool,
     limit: int | None = None,
     missing_annotations: str = "skip",
+    missing_images: str = "skip",
 ) -> list[SequenceInput]:
     """Sequences from the chunks of release roots, named by chunk id."""
     chunks = sorted(
         load_release(
-            list(roots), split=split, check=False, missing_annotations=missing_annotations
+            list(roots),
+            split=split,
+            check=False,
+            missing_annotations=missing_annotations,
+            missing_images=missing_images,
         ),
         key=lambda c: c.chunk_id,
     )
@@ -256,6 +261,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         args.split,
                         check=False,
                         missing_annotations=args.missing_annotations,
+                        missing_images=args.missing_images,
                     )
                 ]
                 if args.release_root
@@ -271,6 +277,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     args.from_release,
                     args.max_sequences,
                     args.missing_annotations,
+                    args.missing_images,
                 )
                 if args.release_root
                 else image_inputs(args.sequence, args.detections)

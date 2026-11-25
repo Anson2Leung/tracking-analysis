@@ -146,11 +146,16 @@ def load_sequences(
     detections: str | Path,
     limit: int | None = None,
     missing_annotations: str = "skip",
+    missing_images: str = "skip",
 ) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
     """``{chunk id: [(gt, det) per frame]}``, detections read per chunk."""
     chunks = sorted(
         load_release(
-            list(release_roots), split=split, check=False, missing_annotations=missing_annotations
+            list(release_roots),
+            split=split,
+            check=False,
+            missing_annotations=missing_annotations,
+            missing_images=missing_images,
         ),
         key=lambda c: c.chunk_id,
     )[:limit]
@@ -216,6 +221,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.detections,
             args.max_sequences,
             args.missing_annotations,
+            args.missing_images,
         )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

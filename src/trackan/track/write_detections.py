@@ -197,7 +197,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         sequences = (
             release_chunks(
-                args.release_root, args.split, args.max_sequences, args.missing_annotations
+                args.release_root,
+                args.split,
+                args.max_sequences,
+                args.missing_annotations,
+                args.missing_images,
             )
             if args.release_root
             else [(name, image_paths(folder)) for name, folder in args.sequence]

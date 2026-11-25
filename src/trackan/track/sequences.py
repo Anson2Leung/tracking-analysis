@@ -59,6 +59,7 @@ def release_chunks(
     split: str,
     limit: int | None = None,
     missing_annotations: str = "skip",
+    missing_images: str = "skip",
 ) -> list[tuple[str, list[Path]]]:
     """Chunk id and ordered frame paths of every chunk in ``split``, read from the manifests.
 
@@ -77,7 +78,12 @@ def release_chunks(
                 raise ValueError(f"chunk {chunk_id} appears in more than one release root")
             seen.add(chunk_id)
             folder = root / entry["path"] / "images"
-            out.append((chunk_id, [folder / f["image"] for f in entry["frames"]]))
+            paths = [folder / f["image"] for f in entry["frames"]]
+            if missing_images == "skip":  # the same frames the loader keeps, in the same order
+                paths = [p for p in paths if p.is_file()]
+                if not paths:
+                    continue
+            out.append((chunk_id, paths))
     if not out:
         raise ValueError(f"no chunks in split {split!r} of {', '.join(map(str, roots))}")
     return sorted(out)[:limit]

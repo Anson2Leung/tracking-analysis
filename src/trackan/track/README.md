@@ -537,3 +537,20 @@ is the useful one there, because its chunks are short):
       sbatch --export=ALL src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/competition-extra
 
 Do not tune the confidence cut-off or tracker thresholds on the split you report.
+
+What the real package looks like (checked on Koa):
+
+- The manifest points the `extra` chunks at `extra/<chunk>`, but the supplement ships as
+  `detection_tracking supplement/public/<chunk>`. Link it once so the manifest paths resolve:
+
+      cd "$ROOT" && ln -s "detection_tracking supplement/public" extra
+
+- Only about half of each chunk's frames have an image file, although the labels cover all
+  of them (for example 45 of 89 images in `train/0302`). `--missing-images skip` (the default
+  in the evaluation tools) drops the frames without an image and renumbers the rest 1..N,
+  identically in `write_detections`, `run_tracker` and both scorers; `error` fails instead.
+  The kept frames are not evenly spaced in time, so trackers see gaps of one or more frames.
+- 5 of 9 `train` and 4 of 8 `validate` chunks have no `annotations.json` while the manifest
+  lists fish for them, so they are unlabeled (not empty) and are skipped. About 71 validation
+  frames in 4 chunks are labeled with an image, so tracking scores there are very noisy and
+  detection scores on the supplement are the more reliable number.

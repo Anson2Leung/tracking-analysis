@@ -201,6 +201,7 @@ def score(
     limit: int | None = None,
     missing_annotations: str = "skip",
     min_frames: int = 2,
+    missing_images: str = "skip",
 ) -> dict:
     """Score a directory of track files against a release or a prebuilt ground truth.
 
@@ -218,6 +219,7 @@ def score(
                     split=split,
                     check=False,
                     missing_annotations=missing_annotations,
+                    missing_images=missing_images,
                 ),
                 key=lambda c: c.chunk_id,
             )[:limit]
@@ -271,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.max_sequences,
             args.missing_annotations,
             args.min_frames,
+            args.missing_images,
         )
     except (ScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

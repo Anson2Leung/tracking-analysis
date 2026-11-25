@@ -79,3 +79,48 @@ def test_track_score_leaves_out_chunks_that_are_too_short(release, tmp_path):
     assert score(tracks, "extra", [release])["COMBINED"]["IDF1"] == 1.0
     with pytest.raises(ScoreError, match="no chunks"):
         score(tracks, "extra", [release], min_frames=100)
+
+
+@pytest.fixture(name="partial")
+def release_with_half_the_images(tmp_path):
+    """Like the competition data: labels for all 12 frames, images for every other frame."""
+    root = make_release(tmp_path / "partial", frames=12)
+    for image in sorted((root / "validate" / "0101" / "images").glob("*.jpg"))[1::2]:
+        image.unlink()
+    return root
+
+
+def test_missing_images_fail_by_default(partial):
+    with pytest.raises(DatasetError, match="missing image"):
+        load_release(partial, split="validate", check=False)
+
+
+def test_skip_drops_frames_renumbers_and_keeps_source_numbers(partial):
+    with pytest.warns(UserWarning, match="dropped 6 manifest frames"):
+        chunks = load_release(partial, split="validate", check=False, missing_images="skip")
+    first = next(c for c in chunks if c.chunk_id == "0101")
+    assert [f.number for f in first.frames] == [1, 2, 3, 4, 5, 6]
+    assert [f.source_number for f in first.frames] == [1, 3, 5, 7, 9, 11]
+    assert all(f.boxes for f in first.frames)  # the labels of the kept frames come along
+
+
+def test_detect_and_score_use_the_same_frames_as_the_loader(partial, tmp_path):
+    from trackan.data.mot import write_detections, write_tracker
+
+    names = dict(release_chunks([partial], "validate", missing_images="skip"))
+    with pytest.warns(UserWarning):
+        chunks = load_release(partial, split="validate", check=False, missing_images="skip")
+    for chunk in chunks:
+        assert [p.name for p in names[chunk.chunk_id]] == [f.image.name for f in chunk.frames]
+    dets, tracks = tmp_path / "dets", tmp_path / "tracks"
+    for chunk in chunks:
+        boxes = [(f.number, b) for f in chunk.frames for b in f.boxes]
+        write_detections(
+            dets / f"{chunk.chunk_id}.txt", [(n, b.x, b.y, b.w, b.h, 0.9) for n, b in boxes]
+        )
+        write_tracker(
+            tracks / f"{chunk.chunk_id}.txt",
+            [(n, b.track_id, b.x, b.y, b.w, b.h, 1.0) for n, b in boxes],
+        )
+    assert detect.score_frames(detect.load_frames([partial], "validate", dets))["SD"] == 1.0
+    assert score(tracks, "validate", [partial])["COMBINED"]["IDF1"] == 1.0
