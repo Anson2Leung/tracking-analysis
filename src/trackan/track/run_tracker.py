@@ -35,7 +35,7 @@ import numpy as np
 from PIL import Image
 
 from trackan.data.mot import read_rows, write_tracker
-from trackan.data.release import SPLITS, load_release
+from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 from trackan.track.detector_backends import parse_value
 from trackan.track.sequences import image_paths, parse_sequence_arg
 from trackan.track.trackers import track_sequence, tracker_factory
@@ -74,9 +74,15 @@ def release_inputs(
     detections_dir: Path | None,
     from_release: bool,
     limit: int | None = None,
+    missing_annotations: str = "skip",
 ) -> list[SequenceInput]:
     """Sequences from the chunks of release roots, named by chunk id."""
-    chunks = sorted(load_release(list(roots), split=split, check=False), key=lambda c: c.chunk_id)
+    chunks = sorted(
+        load_release(
+            list(roots), split=split, check=False, missing_annotations=missing_annotations
+        ),
+        key=lambda c: c.chunk_id,
+    )
     chunks = chunks[:limit]
     if not chunks:
         raise ValueError(f"no chunks in split {split!r} of {', '.join(map(str, roots))}")
@@ -205,6 +211,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for track files")
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    add_missing_annotations_argument(parser)
     parser.add_argument("--overwrite", action="store_true", help="replace existing track files")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--track-thresh", type=float, default=0.5, help="bytetrack")
@@ -242,7 +249,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             if not args.detections:
                 parser.error("passthrough needs --detections with track ids")
             names = (
-                [c.chunk_id for c in load_release(args.release_root, args.split, check=False)]
+                [
+                    c.chunk_id
+                    for c in load_release(
+                        args.release_root,
+                        args.split,
+                        check=False,
+                        missing_annotations=args.missing_annotations,
+                    )
+                ]
                 if args.release_root
                 else [name for name, _ in args.sequence]
             )
@@ -255,6 +270,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     args.detections,
                     args.from_release,
                     args.max_sequences,
+                    args.missing_annotations,
                 )
                 if args.release_root
                 else image_inputs(args.sequence, args.detections)

@@ -29,10 +29,9 @@ from pathlib import Path
 import numpy as np
 
 from trackan.data.mot import write_detections
-from trackan.data.release import SPLITS
+from trackan.data.release import SPLITS, add_missing_annotations_argument
 from trackan.track.detector_backends import build_detector, parse_value
 from trackan.track.sequences import image_paths, parse_sequence_arg, release_chunks
-
 
 TIMING_FILE = "_timing.json"  # not a sequence file; those are <chunk>.txt
 
@@ -148,6 +147,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="ordered frame directory (instead of --release-root); repeatable",
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for det files")
+    add_missing_annotations_argument(parser)
     parser.add_argument(
         "--max-sequences",
         type=int,
@@ -196,7 +196,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     try:
         sequences = (
-            release_chunks(args.release_root, args.split, args.max_sequences)
+            release_chunks(
+                args.release_root, args.split, args.max_sequences, args.missing_annotations
+            )
             if args.release_root
             else [(name, image_paths(folder)) for name, folder in args.sequence]
         )

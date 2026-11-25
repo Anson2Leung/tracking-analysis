@@ -48,8 +48,17 @@ set -Eeuo pipefail
 #   BYTETRACK_REPO   ByteTrack checkout, put on PYTHONPATH for the bytetrack tracker only;
 #                    it also needs lap and cython_bbox installed in PYTHON_BIN's environment.
 #                    Unset or broken: bytetrack is skipped and the other trackers still run.
-#   TRACKERS         trackers to run (default: "bytetrack"; "iou" and package.module:factory work)
-#   STAGES           stages to run (default: "check oracle detect track score")
+#   TRACKERS         trackers to run (default: "bytetrack"). Any of: bytetrack, iou,
+#                    boxmot:<name> (ocsort, bytetrack, botsort, ...; needs `uv sync --extra trackers`),
+#                    package.module:factory
+#   TRACKER_ARGS     extra run_tracker arguments for every tracker, and TRACKER_ARGS_<name> for one
+#                    tracker (<name> = the spec with non-alphanumerics as "_"), for example
+#                    TRACKER_ARGS_boxmot_ocsort="--tracker-param max_age=60"
+#   STAGES           stages to run (default: "check oracle detect track score report"). Trying a new
+#                    tracker on existing detections only needs STAGES="track score report".
+#   MAX_SEQUENCES    only the first N chunks by id (smoke runs)
+#   MISSING_ANNOTATIONS  chunks without annotations.json: skip (default), empty or error
+#   BOOTSTRAP        resamples for the report's confidence intervals (default 1000, 0 = off)
 #   ORACLE_MIN_IDF1  oracle IDF1 below this fails the job (default: 0.95)
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
 #   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
@@ -67,7 +76,11 @@ RFDETR_CHECKPOINT="${RFDETR_CHECKPOINT:-$SCRATCH/RFDETR_outputs/rfdetr_small-fis
 DETECTORS="${DETECTORS:-yolox rfdetr}"
 BYTETRACK_REPO="${BYTETRACK_REPO:-}"
 TRACKERS="${TRACKERS:-bytetrack}"
-STAGES="${STAGES:-check oracle detect track score}"
+STAGES="${STAGES:-check oracle detect track score report}"
+MAX_SEQUENCES="${MAX_SEQUENCES:-}"
+MISSING_ANNOTATIONS="${MISSING_ANNOTATIONS:-skip}"
+TRACKER_ARGS="${TRACKER_ARGS:-}"
+BOOTSTRAP="${BOOTSTRAP:-1000}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.95}"
 DETECT_ARGS="${DETECT_ARGS:-}"
 DET_CONF="${DET_CONF:-0.5}"
@@ -76,6 +89,10 @@ TORCH_FALLBACK_INDEX="${TORCH_FALLBACK_INDEX:-https://download.pytorch.org/whl/c
 
 # SLURM runs a staged copy of this script, so work from where sbatch was invoked.
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
+
+# Arguments that choose the same chunks in every command (detect, track and both scorers).
+SEQ_ARGS=(--missing-annotations "$MISSING_ANNOTATIONS")
+[[ -n "$MAX_SEQUENCES" ]] && SEQ_ARGS+=(--max-sequences "$MAX_SEQUENCES")
 
 want() { [[ " $STAGES " == *" $1 "* ]]; }
 step() { echo; echo "=== $* ($(date +%H:%M:%S)) ==="; }
@@ -216,9 +233,10 @@ PY
 if want oracle; then
   step "oracle: ground-truth boxes -> iou tracker -> score"
   "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-    --from-release --tracker iou --out "$OUT_DIR/oracle/tracks" --overwrite
+    --from-release --tracker iou --out "$OUT_DIR/oracle/tracks" --overwrite "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-    --tracks "$OUT_DIR/oracle/tracks" --json "$OUT_DIR/oracle/scores/iou.json"
+    --tracks "$OUT_DIR/oracle/tracks" --json "$OUT_DIR/oracle/scores/iou.json" \
+    --metrics full "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" - "$OUT_DIR/oracle/scores/iou.json" "$ORACLE_MIN_IDF1" <<'PY'
 import json
 import sys
@@ -242,14 +260,16 @@ if want detect; then
         PYTHONPATH="${TORCH_OVERLAY:+$TORCH_OVERLAY:}$YOLOX_REPO" "$PYTHON_BIN" \
           -m trackan.track.write_detections --release-root "$RELEASE_ROOT" \
           --split "$SPLIT" --out "$OUT_DIR/yolox/dets" --skip-existing \
-          --exp-file "$EXP_FILE" --checkpoint "$CHECKPOINT" --device cuda:0 $DETECT_ARGS
+          --exp-file "$EXP_FILE" --checkpoint "$CHECKPOINT" --device cuda:0 \
+          "${SEQ_ARGS[@]}" $DETECT_ARGS
         ;;
       rfdetr)
         # shellcheck disable=SC2086
         PYTHONPATH="${TORCH_OVERLAY:+$TORCH_OVERLAY:}${PYTHONPATH:-}" "$PYTHON_BIN" \
           -m trackan.track.write_detections --release-root "$RELEASE_ROOT" \
           --split "$SPLIT" --out "$OUT_DIR/rfdetr/dets" --skip-existing \
-          --detector rfdetr --checkpoint "$RFDETR_CHECKPOINT" --device cuda:0 $DETECT_ARGS
+          --detector rfdetr --checkpoint "$RFDETR_CHECKPOINT" --device cuda:0 \
+          "${SEQ_ARGS[@]}" $DETECT_ARGS
         ;;
       *) die "unknown detector $detector (use yolox, rfdetr)" ;;
     esac
@@ -264,6 +284,10 @@ if want track; then
     for tracker in $TRACKERS; do
       name="${tracker//[:\/]/_}"
       step "track: $detector + $tracker"
+      # Shared arguments plus the ones for this tracker (TRACKER_ARGS_<name>).
+      tracker_var="TRACKER_ARGS_${tracker//[^A-Za-z0-9]/_}"
+      # shellcheck disable=SC2206
+      extra_args=($TRACKER_ARGS ${!tracker_var:-})
       if [[ "$tracker" == "bytetrack" ]]; then
         if [[ "$HAVE_BYTETRACK" != 1 ]]; then
           echo "skipping bytetrack (not available)"
@@ -271,11 +295,13 @@ if want track; then
         fi
         PYTHONPATH="$BYTETRACK_REPO" "$PYTHON_BIN" -m trackan.track.run_tracker \
           --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/$detector/dets" \
-          --tracker bytetrack --out "$OUT_DIR/$detector/tracks/$name" --overwrite
+          --tracker bytetrack --out "$OUT_DIR/$detector/tracks/$name" --overwrite \
+          "${SEQ_ARGS[@]}" "${extra_args[@]}"
       else
         "$PYTHON_BIN" -m trackan.track.run_tracker \
           --release-root "$RELEASE_ROOT" --split "$SPLIT" --detections "$OUT_DIR/$detector/dets" \
-          --tracker "$tracker" --out "$OUT_DIR/$detector/tracks/$name" --overwrite
+          --tracker "$tracker" --out "$OUT_DIR/$detector/tracks/$name" --overwrite \
+          "${SEQ_ARGS[@]}" "${extra_args[@]}"
       fi
     done
   done
@@ -289,7 +315,7 @@ if want score; then
       echo "--- $detector: detection score (mean F1 over IoU thresholds)"
       "$PYTHON_BIN" -m trackan.score.detect --release-root "$RELEASE_ROOT" --split "$SPLIT" \
         --detections "$OUT_DIR/$detector/dets" --conf "$DET_CONF" --sweep-conf \
-        --json "$OUT_DIR/$detector/detection_score.json"
+        --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}"
     fi
     [[ -d "$OUT_DIR/$detector/tracks" ]] \
       || die "no tracks in $OUT_DIR/$detector/tracks; run the track stage first"
@@ -297,7 +323,8 @@ if want score; then
       name="$(basename "$tracks")"
       echo "--- $detector / $name"
       "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-        --tracks "$tracks" --json "$OUT_DIR/$detector/scores/$name.json"
+        --tracks "$tracks" --json "$OUT_DIR/$detector/scores/$name.json" \
+        --metrics full "${SEQ_ARGS[@]}"
     done
   done
   echo
@@ -305,5 +332,11 @@ if want score; then
   summarize "$OUT_DIR" | tee "$OUT_DIR/summary.txt"
 fi
 
+# --- report --------------------------------------------------------------------------------
+if want report; then
+  step "report: detection and tracking tables, CSV files, plots"
+  "$PYTHON_BIN" -m trackan.score.report "$OUT_DIR" --plots --bootstrap "$BOOTSTRAP"
+fi
+
 echo
-echo "Done. Results are in $OUT_DIR"
+echo "Done. Results are in $OUT_DIR (report.md, detection.csv, tracking.csv, per_sequence.csv)"

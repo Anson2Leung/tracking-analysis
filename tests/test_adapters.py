@@ -1,0 +1,92 @@
+"""Tests for the boxmot tracker adapter, using a stub in place of the real library."""
+# pylint: disable=missing-function-docstring
+
+import sys
+import types
+
+import numpy as np
+import pytest
+
+from trackan.track.trackers import tracker_factory
+
+
+class _StubTracker:
+    """Records its inputs and returns one track per detection (boxmot's row layout)."""
+
+    def __init__(self, name, options):
+        self.name, self.options = name, options
+        self.seen = []
+
+    def update(self, dets, frame):
+        self.seen.append((dets.copy(), frame.shape))
+        # x1, y1, x2, y2, id, conf, cls, detection index; ids start at 0 like boxmot
+        return np.array(
+            [[d[0], d[1], d[2], d[3], i, d[4], 0, i] for i, d in enumerate(dets)], dtype=float
+        ).reshape((-1, 8))
+
+
+@pytest.fixture(name="stub")
+def stub_boxmot(monkeypatch):
+    created = []
+
+    def create_tracker(name, **options):
+        if "bogus" in options:
+            raise TypeError("unexpected keyword argument 'bogus'")
+        created.append(_StubTracker(name, options))
+        return created[-1]
+
+    monkeypatch.setitem(sys.modules, "boxmot", types.SimpleNamespace(create_tracker=create_tracker))
+    return created
+
+
+def test_boxmot_spec_does_not_go_through_module_factory_lookup(stub):
+    make = tracker_factory("boxmot:ocsort", options={"max_age": 7})
+    tracker = make()
+    assert stub[0].name == "ocsort" and stub[0].options == {"max_age": 7}
+    assert tracker.name == "ocsort"
+
+
+def test_update_converts_boxes_scores_and_ids(stub):
+    tracker = tracker_factory("boxmot:bytetrack")()
+    targets = tracker.update(np.array([[10.0, 20.0, 50.0, 60.0, 0.9]]), [48, 64], [48, 64])
+    dets, shape = stub[0].seen[0]
+    assert dets.tolist() == [[10.0, 20.0, 50.0, 60.0, 0.9, 0.0]]  # a class column is added
+    assert shape == (48, 64, 3)  # a blank frame of the real size
+    (target,) = targets
+    assert target.track_id == 1  # boxmot's 0 becomes 1
+    assert tuple(target.tlwh) == (10.0, 20.0, 40.0, 40.0)
+    assert target.score == pytest.approx(0.9)
+
+
+def test_boxes_are_rescaled_to_original_pixels(stub):
+    tracker = tracker_factory("boxmot:ocsort")()
+    tracker.update(np.array([[10.0, 10.0, 20.0, 20.0, 0.5]]), [100, 200], [50, 100])  # scale 0.5
+    assert stub[0].seen[0][0][0, :4].tolist() == [20.0, 20.0, 40.0, 40.0]
+
+
+def test_no_detections_gives_no_targets(stub):
+    tracker = tracker_factory("boxmot:ocsort")()
+    assert tracker.update(np.empty((0, 5)), [48, 64], [48, 64]) == []
+
+
+def test_botsort_defaults_to_motion_only(stub):
+    tracker_factory("boxmot:botsort")()
+    assert stub[0].options == {"use_cmc": False, "use_embeddings": False}
+    tracker_factory("boxmot:botsort", options={"use_cmc": True})()
+    assert stub[1].options["use_cmc"] is True  # explicit options win
+
+
+def test_unknown_option_is_a_clear_value_error(stub):
+    with pytest.raises(ValueError, match="cannot build tracker 'ocsort'"):
+        tracker_factory("boxmot:ocsort", options={"bogus": 1})()
+
+
+def test_missing_boxmot_gives_install_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "boxmot", None)
+    with pytest.raises(RuntimeError, match="uv sync --extra trackers"):
+        tracker_factory("boxmot:ocsort")()
+
+
+def test_empty_name_rejected():
+    with pytest.raises(ValueError, match="needs a name"):
+        tracker_factory("boxmot:")

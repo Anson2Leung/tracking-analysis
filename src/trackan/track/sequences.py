@@ -12,7 +12,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from trackan.data.release import DatasetError
+from trackan.data.release import DatasetError, has_annotations
 
 IMAGE_EXTENSIONS = {".bmp", ".jpeg", ".jpg", ".png", ".webp"}
 
@@ -55,7 +55,10 @@ def _read_manifest(root: Path) -> dict:
 
 
 def release_chunks(
-    roots: Sequence[str | Path], split: str, limit: int | None = None
+    roots: Sequence[str | Path],
+    split: str,
+    limit: int | None = None,
+    missing_annotations: str = "skip",
 ) -> list[tuple[str, list[Path]]]:
     """Chunk id and ordered frame paths of every chunk in ``split``, read from the manifests.
 
@@ -67,6 +70,8 @@ def release_chunks(
         for entry in _read_manifest(root)["chunks"]:
             if entry["split"] != split:
                 continue
+            if missing_annotations == "skip" and not has_annotations(root, entry):
+                continue  # same chunk set as the scorers, which skip unlabeled chunks
             chunk_id = entry["chunk_id"]
             if chunk_id in seen:
                 raise ValueError(f"chunk {chunk_id} appears in more than one release root")

@@ -178,3 +178,16 @@ def test_load_checkpoint_handles_numpy_scalars_in_yolox_checkpoints(tmp_path, ca
     capsys.readouterr()
     load_checkpoint(str(plain))
     assert "full unpickling" not in capsys.readouterr().err  # no fallback needed
+
+
+def test_timing_file_is_written_and_resumed_runs_add_to_it(tmp_path, release):
+    import json
+
+    out = tmp_path / "dets"
+    _detect(release, out)
+    timing = json.loads((out / "_timing.json").read_text())
+    assert timing["frames"] == 2 * FRAMES and timing["detector"] == "fake_detector_module:make"
+    assert timing["fps"] is None or timing["fps"] > 0
+    assert not (out / "_timing.json").name.endswith(".txt")  # never mistaken for a sequence
+    _detect(release, out, "--skip-existing")  # nothing new detected: the file is left alone
+    assert json.loads((out / "_timing.json").read_text())["frames"] == 2 * FRAMES

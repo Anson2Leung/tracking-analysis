@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from trackan.data.mot import read_rows
-from trackan.data.release import SPLITS, load_release
+from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 
 THRESHOLDS = tuple(round(0.50 + 0.05 * i, 2) for i in range(8))  # 0.50 ... 0.85
 CONF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05 ... 0.95
@@ -113,20 +113,52 @@ def _xyxy(rows) -> np.ndarray:
     )
 
 
-def load_frames(
+def load_frames(*args, **kwargs) -> list[tuple[np.ndarray, np.ndarray]]:
+    """``(gt, det)`` for every frame of every chunk; see :func:`load_sequences`."""
+    return [frame for frames in load_sequences(*args, **kwargs).values() for frame in frames]
+
+
+def bootstrap_sd(
+    per_sequence: dict[str, dict[str, Sequence[int]]], resamples: int = 1000, seed: int = 0
+) -> tuple[float, float]:
+    """95% interval of SD when chunks are resampled with replacement.
+
+    ``per_sequence[chunk][tau] = [TP, FP, FN]``; counts are pooled over the resampled chunks
+    exactly as in the score itself.
+    """
+    names = sorted(per_sequence)
+    taus = list(per_sequence[names[0]])
+    counts = np.array([[per_sequence[n][t] for t in taus] for n in names], dtype=float)  # (S,T,3)
+    rng = np.random.default_rng(seed)
+    values = []
+    for _ in range(resamples):
+        total = counts[rng.integers(0, len(names), len(names))].sum(axis=0)  # (T, 3)
+        denominator = 2 * total[:, 0] + total[:, 1] + total[:, 2]
+        f1 = np.divide(2 * total[:, 0], denominator, out=np.zeros(len(taus)), where=denominator > 0)
+        values.append(f1.mean())
+    low, high = np.percentile(values, [2.5, 97.5])
+    return float(low), float(high)
+
+
+def load_sequences(
     release_roots: Sequence[str | Path],
     split: str,
     detections: str | Path,
     limit: int | None = None,
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """``(gt, det)`` for every frame of the release chunks, detections read per chunk."""
+    missing_annotations: str = "skip",
+) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
+    """``{chunk id: [(gt, det) per frame]}``, detections read per chunk."""
     chunks = sorted(
-        load_release(list(release_roots), split=split, check=False), key=lambda c: c.chunk_id
+        load_release(
+            list(release_roots), split=split, check=False, missing_annotations=missing_annotations
+        ),
+        key=lambda c: c.chunk_id,
     )[:limit]
     if not chunks:
         raise DetectScoreError(f"no chunks in split {split!r}")
-    frames = []
+    sequences: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     for chunk in chunks:
+        frames = sequences.setdefault(chunk.chunk_id, [])
         path = Path(detections) / f"{chunk.chunk_id}.txt"
         if not path.is_file():
             raise DetectScoreError(f"missing detections for sequence {chunk.chunk_id}: {path}")
@@ -139,7 +171,7 @@ def load_frames(
         for number, frame in enumerate(chunk.frames, start=1):
             gt = np.asarray([(b.x, b.y, b.x + b.w, b.y + b.h) for b in frame.boxes], dtype=float)
             frames.append((gt.reshape((-1, 4)), _xyxy(by_frame.get(number, []))))
-    return frames
+    return sequences
 
 
 def format_table(result: dict) -> str:
@@ -174,13 +206,29 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--sweep-conf", action="store_true", help="also report the best cut-off on a 0.05 grid"
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    add_missing_annotations_argument(parser)
     parser.add_argument("--json", type=Path, help="also write the result to this JSON file")
     args = parser.parse_args(argv)
     try:
-        frames = load_frames(args.release_root, args.split, args.detections, args.max_sequences)
+        sequences = load_sequences(
+            args.release_root,
+            args.split,
+            args.detections,
+            args.max_sequences,
+            args.missing_annotations,
+        )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
+    frames = [frame for seq in sequences.values() for frame in seq]
     result = score_frames(frames, args.thresholds, args.conf)
+    # TP/FP/FN per chunk and IoU threshold, so confidence intervals can be bootstrapped later
+    result["per_sequence"] = {
+        name: {
+            tau: [v["TP"], v["FP"], v["FN"]]
+            for tau, v in score_frames(seq, args.thresholds, args.conf)["thresholds"].items()
+        }
+        for name, seq in sequences.items()
+    }
     print(format_table(result))
     if args.sweep_conf:
         sweep = {c: score_frames(frames, args.thresholds, c)["SD"] for c in CONF_GRID}

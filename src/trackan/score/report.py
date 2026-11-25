@@ -23,6 +23,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import numpy as np
+
+from trackan.score.detect import bootstrap_sd
 from trackan.score.track import COMBINED, COUNT_FIELDS, METRIC_FIELDS
 
 ORACLE = "oracle"
@@ -176,10 +179,64 @@ def tracking_sections(results: dict) -> tuple[str, list[dict], list[dict]]:
     return "\n\n".join(parts), combined_rows, sequence_rows
 
 
-def build_report(results: dict) -> tuple[str, dict[str, list[dict]]]:
+INTERVAL_METRICS = ("HOTA", "DetA", "AssA", "MOTA", "IDF1")
+
+
+def bootstrap_mean_interval(values: Sequence[float], resamples: int, seed: int = 0):
+    """Mean and 95% percentile interval of ``values`` resampled with replacement."""
+    data = np.asarray(values, dtype=float)
+    rng = np.random.default_rng(seed)
+    means = [data[rng.integers(0, len(data), len(data))].mean() for _ in range(resamples)]
+    low, high = np.percentile(means, [2.5, 97.5])
+    return float(data.mean()), float(low), float(high)
+
+
+def interval_section(results: dict, resamples: int) -> str:
+    """Bootstrap intervals over chunks, for the detection score and the per-sequence tracking
+    metrics. Few chunks make the scores noisy, so this shows how much to trust a difference."""
+    parts = [
+        f"Bootstrap over chunks ({resamples} resamples, 95% interval). Detection SD pools "
+        "counts like the score itself; tracking values are means of per-sequence scores "
+        "(a macro average, so they differ from the pooled COMBINED numbers above)."
+    ]
+    rows = []
+    for det, entry in results.items():
+        d = entry["detection"]
+        if d and d.get("per_sequence"):
+            low, high = bootstrap_sd(d["per_sequence"], resamples)
+            rows.append(
+                [det, f"{d['SD']:.4f}", f"[{low:.4f}, {high:.4f}]", str(len(d["per_sequence"]))]
+            )
+    if rows:
+        parts.append(
+            "### Detection SD\n\n"
+            + markdown_table(["detector", "SD", "95% interval", "chunks"], rows)
+        )
+    rows = []
+    for det, trk, scores in _pairs(results):
+        sequences = [v for name, v in scores.items() if name != COMBINED]
+        if len(sequences) < 2:
+            continue
+        cells = []
+        for metric in INTERVAL_METRICS:
+            mean, low, high = bootstrap_mean_interval(
+                [s[metric] for s in sequences if metric in s], resamples
+            )
+            cells.append(f"{mean * 100:.1f} [{low * 100:.1f}, {high * 100:.1f}]")
+        rows.append([f"{det} / {trk}", str(len(sequences)), *cells])
+    if rows:
+        parts.append(
+            "### Tracking (mean over sequences)\n\n"
+            + markdown_table(["detector / tracker", "sequences", *INTERVAL_METRICS], rows)
+        )
+    return "\n\n".join(parts) if len(parts) > 1 else ""
+
+
+def build_report(results: dict, bootstrap: int = 0) -> tuple[str, dict[str, list[dict]]]:
     """The Markdown report and the rows of the CSV files."""
     detection_md, detection_rows = detection_section(results)
     tracking_md, combined_rows, sequence_rows = tracking_sections(results)
+    intervals = interval_section(results, bootstrap) if bootstrap else ""
     text = "\n\n".join(
         [
             "# Evaluation report",
@@ -190,6 +247,7 @@ def build_report(results: dict) -> tuple[str, dict[str, list[dict]]]:
             "confidence cut-off `conf`; `best SD` is the best cut-off on a validation grid. "
             "FPS is detector speed on the evaluation machine.\n\n" + detection_md,
             "## Tracking\n\n" + tracking_md,
+            *(["## Confidence intervals\n\n" + intervals] if intervals else []),
         ]
     )
     return text + "\n", {
@@ -264,9 +322,18 @@ def write_plots(results: dict, out_dir: Path) -> list[Path]:
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("out_dir", type=Path, help="evaluation output folder (one dir per detector)")
+    parser.add_argument(
+        "out_dir", type=Path, help="evaluation output folder (one dir per detector)"
+    )
     parser.add_argument("--out", type=Path, help="where to write the report (default: out_dir)")
     parser.add_argument("--plots", action="store_true", help="also write PNG charts")
+    parser.add_argument(
+        "--bootstrap",
+        type=int,
+        default=0,
+        metavar="N",
+        help="add 95%% intervals from N bootstrap resamples over chunks (e.g. 1000)",
+    )
     args = parser.parse_args(argv)
     try:
         results = load_results(args.out_dir)
@@ -274,7 +341,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(f"error: {exc}")
     target = args.out or args.out_dir
     target.mkdir(parents=True, exist_ok=True)
-    text, rows = build_report(results)
+    text, rows = build_report(results, args.bootstrap)
     (target / "report.md").write_text(text, encoding="utf-8")
     write_csv(target / "detection.csv", rows["detection"])
     write_csv(target / "tracking.csv", rows["tracking"])

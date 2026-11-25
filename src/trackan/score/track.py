@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from trackan.data.mot import BENCHMARK, convert, write_tracker
-from trackan.data.release import SPLITS, load_release
+from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 
 CLASS = "pedestrian"  # trackan.data.mot writes fish as class 1, which TrackEval calls pedestrian
 TRACKER = "tracker"
@@ -199,10 +199,13 @@ def score(
     release_roots: Sequence[str | Path] | None = None,
     gt_root: str | Path | None = None,
     limit: int | None = None,
+    missing_annotations: str = "skip",
+    min_frames: int = 2,
 ) -> dict:
     """Score a directory of track files against a release or a prebuilt ground truth.
 
-    ``limit`` scores only the first N chunks by id (smoke runs).
+    ``limit`` scores only the first N chunks by id (smoke runs). Chunks shorter than
+    ``min_frames`` or without any box cannot be tracked and are left out of the scoring.
     """
     if bool(release_roots) == bool(gt_root):
         raise ScoreError("give exactly one of release roots and gt_root")
@@ -210,9 +213,24 @@ def score(
         tmp = Path(tmp)
         if release_roots:
             chunks = sorted(
-                load_release(list(release_roots), split=split, check=False),
+                load_release(
+                    list(release_roots),
+                    split=split,
+                    check=False,
+                    missing_annotations=missing_annotations,
+                ),
                 key=lambda c: c.chunk_id,
             )[:limit]
+            usable = [
+                c for c in chunks if c.frame_count >= min_frames and any(f.boxes for f in c.frames)
+            ]
+            if len(usable) < len(chunks):
+                print(
+                    f"note: leaving out {len(chunks) - len(usable)} of {len(chunks)} chunks with "
+                    f"fewer than {min_frames} frames or no boxes",
+                    file=sys.stderr,
+                )
+            chunks = usable
             if not chunks:
                 raise ScoreError(f"no chunks in split {split!r}")
             gt = convert(chunks, tmp / "gt")
@@ -239,9 +257,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="columns to print (the JSON always holds every metric)",
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    add_missing_annotations_argument(parser)
+    parser.add_argument(
+        "--min-frames", type=int, default=2, help="leave out chunks shorter than this (default 2)"
+    )
     args = parser.parse_args(argv)
     try:
-        scores = score(args.tracks, args.split, args.release_root, args.gt_root, args.max_sequences)
+        scores = score(
+            args.tracks,
+            args.split,
+            args.release_root,
+            args.gt_root,
+            args.max_sequences,
+            args.missing_annotations,
+            args.min_frames,
+        )
     except (ScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
     print(format_table(scores, FULL_COLUMNS if args.metrics == "full" else COLUMNS))

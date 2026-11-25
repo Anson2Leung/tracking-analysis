@@ -42,7 +42,12 @@ class BoxmotAdapter:
             ) from exc
         self.name = name
         self.options = {**MOTION_ONLY_DEFAULTS.get(name, {}), **(options or {})}
-        self.tracker = boxmot.create_tracker(name, **self.options)
+        try:
+            self.tracker = boxmot.create_tracker(name, **self.options)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ValueError(
+                f"boxmot cannot build tracker {name!r} with options {self.options}: {exc}"
+            ) from exc
         self._blank: dict[tuple[int, int], np.ndarray] = {}
 
     def _frame(self, image_hw) -> np.ndarray:

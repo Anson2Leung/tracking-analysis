@@ -476,3 +476,64 @@ the same tracker(s) and scores each: det files, tracks and scores go to
 `detector/tracker` (plus the `oracle` upper bound). Set `CHECKPOINT`/`EXP_FILE` for YOLOX and
 `RFDETR_CHECKPOINT` for RF-DETR; run one detector with `DETECTORS=rfdetr`. The default tracker
 is ByteTrack; RF-DETR and YOLOX scores differ in scale, so check `track_thresh` for each.
+
+### Choosing and adding trackers
+
+`TRACKERS` (and `run_tracker --tracker`) accepts:
+
+| Spec | What it is |
+| --- | --- |
+| `bytetrack` | ByteTrack from the external checkout (`BYTETRACK_REPO`). |
+| `iou` | Dependency-free IoU baseline. |
+| `boxmot:<name>` | A [boxmot](https://github.com/mikel-brostrom/boxmot) tracker: `ocsort`, `bytetrack`, `botsort`, ... Install with `uv sync --extra trackers`. boxmot is AGPL-3.0 licensed. |
+| `package.module:factory` | Your own tracker (see `trackan/track/trackers.py`). |
+
+Settings for one tracker go in `--tracker-param KEY=VALUE` (repeatable, boxmot's own option
+names for `boxmot:` trackers). In the SLURM script use `TRACKER_ARGS` for all trackers or
+`TRACKER_ARGS_<name>` for one, for example:
+
+    TRACKERS="bytetrack boxmot:ocsort" \
+    TRACKER_ARGS_boxmot_ocsort="--tracker-param max_age=60 --tracker-param min_hits=1" \
+    sbatch src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/compare
+
+`boxmot:` trackers run motion-only: they never see the frame pixels (a blank image of the
+right size is passed), and BoT-SORT's camera-motion compensation and re-ID are switched off.
+Appearance (re-ID) trackers are future work. Fine-tuning a re-ID model on fish would need
+crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
+different times, a split by chunk or video, and metric learning (triplet plus identity loss);
+it can only separate fish within a chunk, because identities are not linked across chunks.
+
+To try another tracker on detections that already exist, skip detection:
+
+    STAGES="track score report" TRACKERS="boxmot:ocsort" \
+      sbatch src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/compare   # same OUT_DIR
+
+### The report
+
+The last stage runs `trackan-report OUT_DIR`, which writes `report.md`, `detection.csv`,
+`tracking.csv`, `per_sequence.csv` and (with `--plots`) two charts. Every tracking metric
+TrackEval computes is in the JSON files and the report: HOTA family (HOTA, DetA, AssA, DetRe,
+DetPr, AssRe, AssPr, LocA), CLEAR (MOTA, MOTP, MODA, sMOTA, MT/PT/ML, Frag, IDSW, TP/FP/FN),
+Identity (IDF1, IDP, IDR) and the counts. The best value in each column is bold; the oracle
+row (ground-truth boxes) is a reference. `--bootstrap N` adds 95% intervals over chunks,
+which matters when only a few sequences are scored.
+
+### The Competition_Dataset
+
+`$ROOT/manifest.json` lists `train`, `validate` and `extra` chunks (the `extra` ones are the
+detection/tracking supplement). Many chunks have no `annotations.json`; the evaluation
+commands skip those by default (`--missing-annotations skip`; `empty` reads them as "no fish",
+`error` fails). Chunks with fewer than 2 frames or no boxes are left out of the tracking
+scores (`--min-frames`) but stay in the detection score. List what loads:
+
+    uv run python -m trackan.data.release $ROOT --no-check
+
+Run the detectors on the labeled validation chunks, then on the supplement (detection score
+is the useful one there, because its chunks are short):
+
+    RELEASE_ROOT=$ROOT SPLIT=validate DETECTORS="yolox rfdetr" \
+      sbatch --export=ALL src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/competition-validate
+    RELEASE_ROOT=$ROOT SPLIT=extra DETECTORS="yolox rfdetr" \
+      sbatch --export=ALL src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/competition-extra
+
+Do not tune the confidence cut-off or tracker thresholds on the split you report.

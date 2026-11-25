@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -11,7 +12,14 @@ from pathlib import Path
 
 from PIL import Image
 
-SPLITS = ("train", "validate", "test")
+SPLITS = (
+    "train",
+    "validate",
+    "test",
+    "extra",
+)  # "extra": the labeled detection/tracking supplement
+# What to do with a chunk that has no annotations.json: fail, leave it out, or read it as "no fish".
+MISSING_ANNOTATIONS = ("error", "skip", "empty")
 CENTER_TOL = 1e-3
 
 
@@ -93,6 +101,21 @@ def _read_manifest(root: Path) -> dict:
     return manifest
 
 
+def add_missing_annotations_argument(parser, default: str = "skip") -> None:
+    """Add ``--missing-annotations`` to a CLI parser (shared by the evaluation tools)."""
+    parser.add_argument(
+        "--missing-annotations",
+        choices=MISSING_ANNOTATIONS,
+        default=default,
+        help="chunks without annotations.json: error, skip them (default) or read as no fish",
+    )
+
+
+def has_annotations(root: Path, entry: dict) -> bool:
+    """Whether the chunk's ``annotations.json`` exists."""
+    return (Path(root) / entry["path"] / "annotations.json").is_file()
+
+
 def _read_boxes(cid: str, ann_path: Path, check: bool) -> dict[str, list[Box]]:
     """Read annotations.json into boxes grouped by image filename."""
     if not ann_path.is_file():
@@ -125,11 +148,19 @@ def _read_frames(
     return frames
 
 
-def _load_chunk(root: Path, entry: dict, check: bool) -> Chunk:
-    """Load and optionally validate one manifest chunk entry."""
+def _load_chunk(
+    root: Path, entry: dict, check: bool, default_wave: str = "", empty_ok: bool = False
+) -> Chunk:
+    """Load and optionally validate one manifest chunk entry.
+
+    ``empty_ok`` reads a chunk without annotations.json as having no boxes.
+    """
     cid = entry["chunk_id"]
     folder = root / entry["path"]
-    by_image = _read_boxes(cid, folder / "annotations.json", check)
+    if empty_ok and not (folder / "annotations.json").is_file():
+        by_image: dict[str, list[Box]] = {}
+    else:
+        by_image = _read_boxes(cid, folder / "annotations.json", check)
     frames = _read_frames(cid, folder, entry, by_image)
     if check and by_image:
         _fail(cid, f"annotations for images not in the manifest: {sorted(by_image)[:3]}")
@@ -141,7 +172,7 @@ def _load_chunk(root: Path, entry: dict, check: bool) -> Chunk:
         video_id=entry["video_id"],
         chunk_number=entry["chunk_number"],
         split=entry["split"],
-        wave=entry["wave"],
+        wave=entry.get("wave", default_wave),
         track_ids=list(entry["track_ids"]),
         frames=frames,
     )
@@ -174,24 +205,44 @@ def load_release(
     split: str | None = None,
     check: bool = True,
     progress: Callable[[int, int, Chunk], None] | None = None,
+    missing_annotations: str = "error",
 ) -> list[Chunk]:
     """Load every chunk of one or more release roots (one per wave), optionally one split.
 
     ``progress(done, total, chunk)`` is called after each chunk loads, if given.
+    ``missing_annotations`` says what to do with a chunk that has no annotations.json:
+    ``error`` (default) fails, ``skip`` leaves the chunk out (a warning counts them) and
+    ``empty`` loads it with no boxes.
     """
+    if missing_annotations not in MISSING_ANNOTATIONS:
+        raise ValueError(f"missing_annotations must be one of {MISSING_ANNOTATIONS}")
     if isinstance(roots, (str, Path)):
         roots = [roots]
     chunks: dict[str, Chunk] = {}
     frames_seen: dict[tuple[str, int], str] = {}
     for root in map(Path, roots):
-        entries = [
-            e for e in _read_manifest(root)["chunks"] if split is None or e["split"] == split
-        ]
+        manifest = _read_manifest(root)
+        entries = [e for e in manifest["chunks"] if split is None or e["split"] == split]
+        if missing_annotations == "skip":
+            kept = [e for e in entries if has_annotations(root, e)]
+            if len(kept) < len(entries):
+                warnings.warn(
+                    f"{root}: skipped {len(entries) - len(kept)} of {len(entries)} chunks "
+                    "without annotations.json",
+                    stacklevel=2,
+                )
+            entries = kept
         for done, entry in enumerate(entries, 1):
             cid = entry["chunk_id"]
             if cid in chunks:
                 raise DatasetError(f"chunk {cid}: appears in more than one release root")
-            chunk = _load_chunk(root, entry, check)
+            chunk = _load_chunk(
+                root,
+                entry,
+                check,
+                str(manifest.get("release_id", "")),
+                empty_ok=missing_annotations == "empty",
+            )
             for f in chunk.frames:
                 key = (chunk.recording_id, f.source_number)
                 if key in frames_seen:
@@ -237,8 +288,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Print a one-line summary per chunk")
     parser.add_argument("roots", nargs="+", help="release root(s) holding manifest.json")
     parser.add_argument("--split", choices=SPLITS)
+    add_missing_annotations_argument(parser)
+    parser.add_argument("--no-check", action="store_true", help="skip release validation")
     args = parser.parse_args()
-    chunks = load_release(args.roots, args.split)
+    chunks = load_release(
+        args.roots,
+        args.split,
+        check=not args.no_check,
+        missing_annotations=args.missing_annotations,
+    )
     for c in chunks:
         f0 = c.frames[0]
         print(
