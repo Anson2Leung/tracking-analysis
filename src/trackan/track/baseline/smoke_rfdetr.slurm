@@ -49,7 +49,7 @@ STAGES="${STAGES:-convert train detect dscore track tscore}"
 SIZE="${SIZE:-small}"
 
 # SLURM runs a staged copy of this script, so work from where sbatch was invoked.
-cd "${SLURM_SUBMIT_DIR:-$PWD}"
+[[ -d "${SLURM_SUBMIT_DIR:-}" ]] && cd "$SLURM_SUBMIT_DIR"  # unset or stale (interactive session): stay put
 
 want() { [[ " $STAGES " == *" $1 "* ]]; }
 step() { echo; echo "=== $* ($(date +%H:%M:%S)) ==="; }

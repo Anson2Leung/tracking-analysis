@@ -88,7 +88,7 @@ TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
 TORCH_FALLBACK_INDEX="${TORCH_FALLBACK_INDEX:-https://download.pytorch.org/whl/cu126}"
 
 # SLURM runs a staged copy of this script, so work from where sbatch was invoked.
-cd "${SLURM_SUBMIT_DIR:-$PWD}"
+[[ -d "${SLURM_SUBMIT_DIR:-}" ]] && cd "$SLURM_SUBMIT_DIR"  # unset or stale (interactive session): stay put
 
 # Arguments that choose the same chunks in every command (detect, track and both scorers).
 SEQ_ARGS=(--missing-annotations "$MISSING_ANNOTATIONS")

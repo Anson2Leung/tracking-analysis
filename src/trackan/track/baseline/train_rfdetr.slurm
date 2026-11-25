@@ -123,7 +123,10 @@ ARGS=(--output-dir "$OUT_DIR" --size "$SIZE" --epochs "$EPOCHS"
 # shellcheck disable=SC2206
 [[ -n "$TRAIN_ARGS" ]] && ARGS+=($TRAIN_ARGS)
 
+echo "GPU: $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -1)"
+echo "Started: $(date)   Time limit: ${SLURM_JOB_TIME_LIMIT:-?} (change with sbatch --time=1-00:00:00)"
 echo "Starting RF-DETR $SIZE training: batch $BATCH_SIZE x accum $GRAD_ACCUM, $EPOCHS epochs"
+echo "Train images: $(grep -o '"file_name"' "$DATA_ROOT/train/_annotations.coco.json" | wc -l)"
 echo "Dataset: $DATA_ROOT"
 echo "Output:  $OUT_DIR${RESUME_CKPT:+ (resuming from $RESUME_CKPT)}"
 "$PYTHON_BIN" -m trackan.track.baseline.train_rfdetr "$DATA_ROOT" "${ARGS[@]}"
