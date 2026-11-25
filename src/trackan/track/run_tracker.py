@@ -13,7 +13,8 @@ a detector. Boxes come from one of:
 Sequences are either the chunks of ``--release-root`` (names are chunk ids, so the
 output scores directly against the same release) or ``--sequence NAME=IMAGE_DIR``.
 
-``--tracker`` is ``bytetrack``, ``iou`` or ``package.module:factory`` (see
+``--tracker`` is ``bytetrack``, ``iou``, ``boxmot:<name>`` (for example ``boxmot:ocsort``) or
+``package.module:factory`` (see
 ``trackan.track.trackers``); ``passthrough`` skips tracking and writes the identities already
 present in the det files, for tracks produced elsewhere. Output is one MOT track file per
 sequence, ready for ``python -m trackan.score.track``.
@@ -35,6 +36,7 @@ from PIL import Image
 
 from trackan.data.mot import read_rows, write_tracker
 from trackan.data.release import SPLITS, load_release
+from trackan.track.detector_backends import parse_value
 from trackan.track.sequences import image_paths, parse_sequence_arg
 from trackan.track.trackers import track_sequence, tracker_factory
 
@@ -211,6 +213,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--iou-thresh", type=float, default=0.3, help="iou tracker")
     parser.add_argument("--max-age", type=int, default=30, help="iou tracker")
     parser.add_argument("--min-score", type=float, default=0.0, help="iou tracker")
+    parser.add_argument(
+        "--tracker-param",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="setting for the chosen tracker (its own option names); repeatable",
+    )
     args = parser.parse_args(argv)
 
     if bool(args.release_root) == bool(args.sequence):
@@ -221,6 +230,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--from-release needs --release-root")
     if args.fps <= 0:
         parser.error("--fps must be positive")
+    options: dict[str, object] = {}
+    for item in args.tracker_param:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            parser.error(f"--tracker-param must be KEY=VALUE, got {item!r}")
+        options[key] = parse_value(value)
 
     try:
         if args.tracker == PASSTHROUGH:
@@ -253,7 +268,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 iou_thresh=args.iou_thresh,
                 max_age=args.max_age,
                 min_score=args.min_score,
+                options=options,
             )
+            print(f"tracker {args.tracker}, options {options or '(defaults)'}", flush=True)
             written = track_inputs(sequences, args.out, factory, args.overwrite)
     except (ValueError, OSError, RuntimeError) as exc:
         sys.exit(f"error: {exc}")

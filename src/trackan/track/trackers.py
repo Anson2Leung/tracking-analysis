@@ -7,9 +7,10 @@ is the real ``[height, width]`` and ``model_hw`` is the size the boxes are expre
 (equal to ``image_hw`` when boxes are in original pixels). This is the surface
 ByteTrack's ``BYTETracker`` already exposes, so it plugs in unchanged.
 
-Select a tracker by name (``bytetrack``, ``iou``) or ``package.module:factory`` for your
-own. A factory is called as ``factory(fps=<int>, **params)`` and returns a *fresh*
-tracker, because every sequence needs its own state::
+Select a tracker by name (``bytetrack``, ``iou``, ``boxmot:<name>`` such as
+``boxmot:ocsort``) or ``package.module:factory`` for your own. A factory is called as
+``factory(fps=<int>, **params)`` and returns a *fresh* tracker, because every sequence needs
+its own state::
 
     def factory(fps: int, **params):
         return MyTracker(...)
@@ -26,7 +27,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-BUILTIN = ("bytetrack", "iou")
+BUILTIN = ("bytetrack", "iou", "boxmot:<name>")
 
 
 def load_bytetrack():
@@ -167,12 +168,26 @@ def _iou_factory(fps: int, iou_thresh=0.3, max_age=30, min_score=0.0, **_):
     return IouTracker(iou_thresh=iou_thresh, max_age=max_age, min_score=min_score)
 
 
-def tracker_factory(spec: str, fps: int = 30, **params) -> Callable[[], object]:
+def tracker_factory(
+    spec: str, fps: int = 30, options: dict | None = None, **params
+) -> Callable[[], object]:
     """Return a zero-argument callable that builds a fresh tracker for ``spec``.
 
-    ``spec`` is ``bytetrack``, ``iou`` or ``package.module:factory``. Unknown parameters
-    are ignored by the built-ins so one set of CLI options can serve every tracker.
+    ``spec`` is ``bytetrack``, ``iou``, ``boxmot:<name>`` or ``package.module:factory``.
+    ``params`` are the shared command-line settings (ByteTrack and IoU flags); the built-ins
+    ignore the ones they do not use, so one set of CLI options can serve every tracker.
+    ``options`` are settings the user chose for *this* tracker (``--tracker-param``): they are
+    merged over ``params`` for the built-ins and custom factories, and are the only settings a
+    ``boxmot:`` tracker receives.
     """
+    options = dict(options or {})
+    if spec.startswith("boxmot:"):  # before the generic "module:factory" branch below
+        from trackan.track.adapters import boxmot_factory
+
+        name = spec.partition(":")[2]
+        if not name:
+            raise ValueError("boxmot tracker needs a name, for example boxmot:ocsort")
+        return boxmot_factory(name, options)
     if spec == "bytetrack":
         build = _bytetrack_factory
     elif spec == "iou":
@@ -186,4 +201,5 @@ def tracker_factory(spec: str, fps: int = 30, **params) -> Callable[[], object]:
     else:
         names = ", ".join(BUILTIN)
         raise ValueError(f"unknown tracker {spec!r}; use {names} or package.module:factory")
-    return lambda: build(fps=fps, **params)
+    merged = {**params, **options}
+    return lambda: build(fps=fps, **merged)

@@ -20,6 +20,7 @@ model; see ``trackan.track.detector_backends``. Extra factory arguments go in ``
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -31,6 +32,9 @@ from trackan.data.mot import write_detections
 from trackan.data.release import SPLITS
 from trackan.track.detector_backends import build_detector, parse_value
 from trackan.track.sequences import image_paths, parse_sequence_arg, release_chunks
+
+
+TIMING_FILE = "_timing.json"  # not a sequence file; those are <chunk>.txt
 
 
 def read_image(path: Path) -> np.ndarray:
@@ -70,8 +74,13 @@ def run(
     overwrite: bool = False,
     skip_existing: bool = False,
     log: Callable[[str], None] = print,
+    info: dict | None = None,
 ) -> list[Path]:
-    """Detect every sequence and write one det file each; return the files written."""
+    """Detect every sequence and write one det file each; return the files written.
+
+    Also records detection speed in ``<out>/_timing.json`` (frames, seconds, fps, plus ``info``);
+    a resumed run (``skip_existing``) adds to the totals already there.
+    """
     out_dir = Path(out_dir)
     names = [name for name, _ in sequences]
     if len(set(names)) != len(names):
@@ -85,11 +94,15 @@ def run(
             "it or --skip-existing to keep finished sequences"
         )
     written, started, last_log = [], time.monotonic(), 0.0
+    frames_done, seconds_detecting = 0, 0.0
     for index, (name, paths) in enumerate(sequences, start=1):
         target = out_dir / f"{name}.txt"
         if skip_existing and target.exists() and not overwrite:
             continue
+        began = time.monotonic()
         rows = detect_sequence(detector, paths)
+        seconds_detecting += time.monotonic() - began
+        frames_done += len(paths)
         written.append(write_detections(target, rows))
         now = time.monotonic()
         if now - last_log >= 10 or index == len(sequences):
@@ -98,7 +111,29 @@ def run(
                 f"[{index}/{len(sequences)}] {name}: {len(paths)} frames, {len(rows)} boxes "
                 f"[{now - started:.0f}s]"
             )
+    if frames_done:
+        write_timing(out_dir, frames_done, seconds_detecting, info or {}, add=skip_existing)
     return written
+
+
+def write_timing(out_dir: Path, frames: int, seconds: float, info: dict, add: bool = False) -> Path:
+    """Write ``_timing.json``; with ``add`` the totals are added to an existing file."""
+    path = Path(out_dir) / TIMING_FILE
+    if add and path.is_file():
+        try:
+            before = json.loads(path.read_text(encoding="utf-8"))
+            frames += int(before.get("frames", 0))
+            seconds += float(before.get("seconds", 0.0))
+        except (ValueError, OSError):
+            pass  # unreadable timing file: start over
+    record = {
+        **info,
+        "frames": frames,
+        "seconds": round(seconds, 3),
+        "fps": round(frames / seconds, 3) if seconds > 0 else None,
+    }
+    path.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    return path
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -166,7 +201,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             else [(name, image_paths(folder)) for name, folder in args.sequence]
         )
         detector = build_detector(args.detector, **params)
-        written = run(detector, sequences, args.out, args.overwrite, args.skip_existing)
+        written = run(
+            detector,
+            sequences,
+            args.out,
+            args.overwrite,
+            args.skip_existing,
+            info={"detector": args.detector, "device": params.get("device") or "default"},
+        )
     except (ValueError, OSError, RuntimeError) as exc:
         sys.exit(f"error: {exc}")
     print(f"wrote {len(written)} det file(s) to {args.out}")

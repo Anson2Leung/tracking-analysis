@@ -1,0 +1,79 @@
+"""Adapters that present third-party MOT trackers through this repo's tracker interface.
+
+A tracker here is any object with ``update(detections, image_hw, model_hw)`` returning targets
+with ``.track_id``, ``.tlwh`` and ``.score`` (see ``trackan.track.trackers``). ``boxmot`` has its
+own interface (``update(dets, frame) -> rows``), so :class:`BoxmotAdapter` converts between them.
+
+Select it with ``--tracker boxmot:<name>``, for example ``boxmot:ocsort``, ``boxmot:bytetrack``
+or ``boxmot:botsort``. Algorithm settings go in ``--tracker-param key=value`` and are passed to
+``boxmot.create_tracker(name, **options)`` unchanged, so use boxmot's own option names, for
+example ``--tracker-param max_lost_frames=60`` for BoT-SORT.
+
+Only the motion trackers are supported for now. They never see the image pixels: boxmot wants a
+frame argument, so a blank image of the real size is passed. BoT-SORT's camera-motion
+compensation and appearance (re-ID) matching are switched off for that reason; turning them on
+needs the real frame (an optional ``image`` argument to ``update`` is the planned extension).
+
+boxmot is AGPL-3.0 licensed; install it with ``uv sync --extra trackers``.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+
+# Options that make a tracker motion-only, applied unless the caller sets them explicitly.
+MOTION_ONLY_DEFAULTS: dict[str, dict] = {
+    "botsort": {"use_cmc": False, "use_embeddings": False},
+}
+
+
+class BoxmotAdapter:
+    """One boxmot tracker behind the ``update(detections, image_hw, model_hw)`` interface."""
+
+    def __init__(self, name: str, options: dict | None = None):
+        try:
+            import boxmot
+        except ImportError as exc:
+            raise RuntimeError(
+                "boxmot is not installed; run `uv sync --extra trackers` "
+                "(or `uv pip install boxmot` in the environment). boxmot is AGPL-3.0."
+            ) from exc
+        self.name = name
+        self.options = {**MOTION_ONLY_DEFAULTS.get(name, {}), **(options or {})}
+        self.tracker = boxmot.create_tracker(name, **self.options)
+        self._blank: dict[tuple[int, int], np.ndarray] = {}
+
+    def _frame(self, image_hw) -> np.ndarray:
+        size = (int(image_hw[0]), int(image_hw[1]))
+        if size not in self._blank:
+            self._blank[size] = np.zeros((size[0], size[1], 3), dtype=np.uint8)
+        return self._blank[size]
+
+    def update(self, detections, image_hw, model_hw):
+        """Track one frame. ``detections`` rows are ``x1, y1, x2, y2, score`` (or YOLOX rows)."""
+        dets = np.asarray(detections, dtype=float)
+        dets = dets.reshape((-1, dets.shape[-1] if dets.ndim == 2 and dets.size else 5))
+        scores = dets[:, 4] * dets[:, 5] if dets.shape[1] >= 7 else dets[:, 4]
+        scale = min(model_hw[0] / float(image_hw[0]), model_hw[1] / float(image_hw[1]))
+        # boxmot rows: x1, y1, x2, y2, conf, class (one class here)
+        rows = np.column_stack([dets[:, :4] / scale, scores, np.zeros(len(dets))])
+        out = np.asarray(self.tracker.update(rows, self._frame(image_hw)), dtype=float)
+        if out.size == 0:
+            return []
+        out = out.reshape((-1, out.shape[-1]))
+        # boxmot output rows: x1, y1, x2, y2, track id, conf, class, detection index
+        return [
+            SimpleNamespace(
+                track_id=int(row[4]) + 1,  # boxmot ids start at 0; MOT files use 1, 2, ...
+                tlwh=(row[0], row[1], row[2] - row[0], row[3] - row[1]),
+                score=float(row[5]),
+            )
+            for row in out
+        ]
+
+
+def boxmot_factory(name: str, options: dict | None = None):
+    """Zero-argument callable building a fresh :class:`BoxmotAdapter` (one per sequence)."""
+    return lambda: BoxmotAdapter(name, options)

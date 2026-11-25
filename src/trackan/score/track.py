@@ -34,6 +34,26 @@ TRACKER = "tracker"
 COMBINED = "COMBINED"
 COLUMNS = ("HOTA", "DetA", "AssA", "MOTA", "IDF1", "IDSW")
 
+# Every metric kept per sequence, by TrackEval metric group. Array-valued HOTA fields are
+# averaged over the alpha thresholds. Counts are reported as integers.
+METRIC_FIELDS = {
+    "HOTA": ("HOTA", "DetA", "AssA", "DetRe", "DetPr", "AssRe", "AssPr", "LocA"),
+    "CLEAR": (
+        "MOTA", "MOTP", "MODA", "sMOTA", "CLR_Re", "CLR_Pr", "CLR_F1", "MTR", "PTR", "MLR",
+        "MT", "PT", "ML", "Frag", "IDSW", "CLR_TP", "CLR_FN", "CLR_FP",
+    ),
+    "Identity": ("IDF1", "IDP", "IDR", "IDTP", "IDFN", "IDFP"),
+    "Count": ("Dets", "GT_Dets", "IDs", "GT_IDs"),
+}  # fmt: skip
+COUNT_FIELDS = frozenset(
+    {"MT", "PT", "ML", "Frag", "IDSW", "CLR_TP", "CLR_FN", "CLR_FP", "IDTP", "IDFN", "IDFP"}
+    | set(METRIC_FIELDS["Count"])
+)
+FULL_COLUMNS = (
+    "HOTA", "DetA", "AssA", "LocA", "MOTA", "MOTP", "IDF1", "IDP", "IDR",
+    "IDSW", "Frag", "MT", "ML", "CLR_FP", "CLR_FN",
+)  # fmt: skip
+
 
 class ScoreError(ValueError):
     """Raised when tracks and ground truth cannot be scored together."""
@@ -145,31 +165,30 @@ def evaluate(gt_root: str | Path, trackers_root: str | Path, tracker: str, split
         trackeval.metrics.HOTA({"PRINT_CONFIG": False}),
         trackeval.metrics.CLEAR({"PRINT_CONFIG": False}),
         trackeval.metrics.Identity({"PRINT_CONFIG": False}),
-    ]
+    ]  # TrackEval always adds the Count metrics itself
     results, _ = trackeval.Evaluator(config).evaluate([dataset], metrics)
     raw = results["MotChallenge2DBox"][tracker]
     scores = {}
     for name, result in raw.items():
         cls = result[CLASS]
-        scores["COMBINED" if name == "COMBINED_SEQ" else name] = {
-            "HOTA": float(np.mean(cls["HOTA"]["HOTA"])),
-            "DetA": float(np.mean(cls["HOTA"]["DetA"])),
-            "AssA": float(np.mean(cls["HOTA"]["AssA"])),
-            "MOTA": float(cls["CLEAR"]["MOTA"]),
-            "IDF1": float(cls["Identity"]["IDF1"]),
-            "IDSW": int(cls["CLEAR"]["IDSW"]),
-        }
+        row = {}
+        for group, fields in METRIC_FIELDS.items():
+            for field in fields:
+                if field in cls.get(group, {}):
+                    value = float(np.mean(cls[group][field]))
+                    row[field] = int(round(value)) if field in COUNT_FIELDS else value
+        scores["COMBINED" if name == "COMBINED_SEQ" else name] = row
     return scores
 
 
-def format_table(scores: dict) -> str:
+def format_table(scores: dict, columns: Sequence[str] = COLUMNS) -> str:
     """Plain-text table, sequences first and the combined score last."""
     names = sorted(n for n in scores if n != COMBINED) + ([COMBINED] if COMBINED in scores else [])
     width = max(len(n) for n in names + ["sequence"])
-    lines = [f"{'sequence':<{width}}  " + "  ".join(f"{c:>6}" for c in COLUMNS)]
+    lines = [f"{'sequence':<{width}}  " + "  ".join(f"{c:>7}" for c in columns)]
     for name in names:
         row = scores[name]
-        cells = [f"{row[c]:6d}" if c == "IDSW" else f"{row[c] * 100:6.2f}" for c in COLUMNS]
+        cells = [f"{row[c]:7d}" if c in COUNT_FIELDS else f"{row[c] * 100:7.2f}" for c in columns]
         lines.append(f"{name:<{width}}  " + "  ".join(cells))
     return "\n".join(lines)
 
@@ -213,13 +232,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--gt-root", type=Path, help="prebuilt gt/mot_challenge folder")
     parser.add_argument("--split", default="validate", choices=SPLITS)
     parser.add_argument("--json", type=Path, help="also write the scores to this JSON file")
+    parser.add_argument(
+        "--metrics",
+        choices=("basic", "full"),
+        default="basic",
+        help="columns to print (the JSON always holds every metric)",
+    )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
     args = parser.parse_args(argv)
     try:
         scores = score(args.tracks, args.split, args.release_root, args.gt_root, args.max_sequences)
     except (ScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
-    print(format_table(scores))
+    print(format_table(scores, FULL_COLUMNS if args.metrics == "full" else COLUMNS))
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(scores, indent=1) + "\n", encoding="utf-8")
