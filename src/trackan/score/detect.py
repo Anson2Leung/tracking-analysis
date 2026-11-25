@@ -61,18 +61,75 @@ def match_frame(gt: np.ndarray, det: np.ndarray, tau: float) -> tuple[int, int, 
     if len(det) == 0:
         return 0, 0, len(gt)
     det = det[np.argsort(-det[:, 4], kind="stable")]
-    ious = iou_matrix(det, gt)
-    taken = np.zeros(len(gt), dtype=bool)
-    tp = 0
-    for row in ious:
-        if len(gt) == 0:
-            break
+    tp = int(_greedy_flags(iou_matrix(det, gt), len(gt), tau).sum())
+    return tp, len(det) - tp, len(gt) - tp
+
+
+def _greedy_flags(ious: np.ndarray, n_gt: int, tau: float) -> np.ndarray:
+    """Which detections are true positives, for detections sorted by descending score.
+
+    Each detection takes its best-overlapping ground-truth box that is still free, and counts
+    as a hit when that IoU is at least ``tau``. A detection's outcome depends only on the
+    detections scored above it, so dropping low-score detections never changes the others.
+    """
+    flags = np.zeros(len(ious), dtype=bool)
+    if n_gt == 0:
+        return flags
+    taken = np.zeros(n_gt, dtype=bool)
+    for i, row in enumerate(ious):
+        if row.max() < tau:
+            continue
         candidates = np.where(taken, -1.0, row)
         best = int(np.argmax(candidates))
         if candidates[best] >= tau:
             taken[best] = True
-            tp += 1
-    return tp, len(det) - tp, len(gt) - tp
+            flags[i] = True
+    return flags
+
+
+def sweep_counts(
+    frames: Sequence[tuple[np.ndarray, np.ndarray]],
+    thresholds: Sequence[float],
+    confs: Sequence[float],
+) -> np.ndarray:
+    """``[conf, threshold] -> (TP, FP, FN)`` pooled over the frames, as an int array.
+
+    Each frame is matched once per IoU threshold; every confidence cut-off then reads its
+    counts from a prefix of the score-sorted detections (see :func:`_greedy_flags`), so a
+    sweep over many cut-offs costs about the same as scoring one.
+    """
+    totals = np.zeros((len(confs), len(thresholds), 3), dtype=np.int64)
+    cuts = -np.asarray(confs, dtype=float)
+    for gt, det in frames:
+        n_gt = len(gt)
+        if len(det):
+            order = np.argsort(-det[:, 4], kind="stable")
+            ious = iou_matrix(det[order], gt)
+            kept = np.searchsorted(-det[order, 4], cuts, side="right")  # detections >= conf
+        else:
+            ious, kept = np.zeros((0, n_gt)), np.zeros(len(confs), dtype=np.int64)
+        for ti, tau in enumerate(thresholds):
+            hits = np.concatenate(([0], np.cumsum(_greedy_flags(ious, n_gt, tau))))[kept]
+            totals[:, ti, 0] += hits
+            totals[:, ti, 1] += kept - hits
+            totals[:, ti, 2] += n_gt - hits
+    return totals
+
+
+def result_from_counts(counts: np.ndarray, thresholds: Sequence[float], conf: float) -> dict:
+    """Per-threshold F1/precision/recall and ``SD`` from ``(threshold, 3)`` TP/FP/FN counts."""
+    per_threshold = {}
+    for tau, (tp, fp, fn) in zip(thresholds, counts.tolist(), strict=True):
+        per_threshold[f"{tau:.2f}"] = {
+            "F1": f1_from_counts(tp, fp, fn),
+            "precision": tp / (tp + fp) if tp + fp else 0.0,
+            "recall": tp / (tp + fn) if tp + fn else 0.0,
+            "TP": tp,
+            "FP": fp,
+            "FN": fn,
+        }
+    sd = float(np.mean([v["F1"] for v in per_threshold.values()]))
+    return {"SD": sd, "conf": conf, "thresholds": per_threshold}
 
 
 def f1_from_counts(tp: int, fp: int, fn: int) -> float:
@@ -87,23 +144,8 @@ def score_frames(
     conf: float = 0.0,
 ) -> dict:
     """Score ``(gt, det)`` frame pairs; return per-threshold F1/precision/recall and ``SD``."""
-    kept = [(gt, det[det[:, 4] >= conf] if len(det) else det) for gt, det in frames]
-    per_threshold = {}
-    for tau in thresholds:
-        tp = fp = fn = 0
-        for gt, det in kept:
-            a, b, c = match_frame(gt, det, tau)
-            tp, fp, fn = tp + a, fp + b, fn + c
-        per_threshold[f"{tau:.2f}"] = {
-            "F1": f1_from_counts(tp, fp, fn),
-            "precision": tp / (tp + fp) if tp + fp else 0.0,
-            "recall": tp / (tp + fn) if tp + fn else 0.0,
-            "TP": tp,
-            "FP": fp,
-            "FN": fn,
-        }
-    sd = float(np.mean([v["F1"] for v in per_threshold.values()]))
-    return {"SD": sd, "conf": conf, "thresholds": per_threshold}
+    counts = sweep_counts(frames, thresholds, [conf])[0]
+    return result_from_counts(counts, thresholds, conf)
 
 
 def _xyxy(rows) -> np.ndarray:
@@ -156,6 +198,7 @@ def load_sequences(
             check=False,
             missing_annotations=missing_annotations,
             missing_images=missing_images,
+            limit=limit,
         ),
         key=lambda c: c.chunk_id,
     )[:limit]
@@ -225,19 +268,25 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")
-    frames = [frame for seq in sequences.values() for frame in seq]
-    result = score_frames(frames, args.thresholds, args.conf)
+    # One matching pass per chunk gives the counts for the chosen cut-off and, when asked, for
+    # the whole confidence grid; pooled counts are the sum over chunks.
+    confs = [args.conf, *CONF_GRID] if args.sweep_conf else [args.conf]
+    by_sequence = {
+        name: sweep_counts(seq, args.thresholds, confs) for name, seq in sequences.items()
+    }
+    total = sum(by_sequence.values())
+    result = result_from_counts(total[0], args.thresholds, args.conf)
     # TP/FP/FN per chunk and IoU threshold, so confidence intervals can be bootstrapped later
     result["per_sequence"] = {
-        name: {
-            tau: [v["TP"], v["FP"], v["FN"]]
-            for tau, v in score_frames(seq, args.thresholds, args.conf)["thresholds"].items()
-        }
-        for name, seq in sequences.items()
+        name: {f"{tau:.2f}": counts[0, ti].tolist() for ti, tau in enumerate(args.thresholds)}
+        for name, counts in by_sequence.items()
     }
     print(format_table(result))
     if args.sweep_conf:
-        sweep = {c: score_frames(frames, args.thresholds, c)["SD"] for c in CONF_GRID}
+        sweep = {
+            c: result_from_counts(total[ci], args.thresholds, c)["SD"]
+            for ci, c in enumerate(CONF_GRID, start=1)
+        }
         best = max(sweep, key=sweep.get)
         print(
             f"best SD on the confidence grid: {sweep[best]:.4f} at conf {best} (tune on validate)"

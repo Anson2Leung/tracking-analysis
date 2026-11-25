@@ -106,3 +106,41 @@ def test_max_sequences_uses_first_chunks_by_id(tmp_path):
     write_detections(dets / f"{first.chunk_id}.txt", rows)  # the second chunk has no file
     frames = detect.load_frames([release], "validate", dets, limit=1)
     assert len(frames) == first.frame_count
+
+
+def _random_frames(seed=0, frames=30):
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(frames):
+        n_gt = int(rng.integers(0, 6))
+        gt = rng.uniform(0, 100, (n_gt, 2))
+        gt = np.hstack([gt, gt + rng.uniform(8, 30, (n_gt, 2))])
+        n_det = int(rng.integers(0, 9))
+        det = []
+        for _ in range(n_det):
+            if n_gt and rng.random() < 0.7:  # a noisy copy of a real box
+                box = gt[int(rng.integers(0, n_gt))] + rng.normal(0, 3, 4)
+            else:
+                xy = rng.uniform(0, 100, 2)
+                box = np.concatenate([xy, xy + rng.uniform(8, 30, 2)])
+            det.append([*box, round(float(rng.uniform(0, 1)), 2)])  # rounded: ties on purpose
+        out.append((gt, np.asarray(det, dtype=float).reshape((-1, 5))))
+    return out
+
+
+def test_sweep_matches_scoring_each_cutoff_separately():
+    frames = _random_frames()
+    confs = [0.0, 0.1, 0.35, 0.5, 0.9]
+    sweep = detect.sweep_counts(frames, detect.THRESHOLDS, confs)
+    for ci, conf in enumerate(confs):
+        kept = [(gt, det[det[:, 4] >= conf]) for gt, det in frames]  # the slow, direct way
+        for ti, tau in enumerate(detect.THRESHOLDS):
+            direct = np.sum([detect.match_frame(gt, det, tau) for gt, det in kept], axis=0)
+            assert sweep[ci, ti].tolist() == direct.tolist(), (conf, tau)
+
+
+def test_score_frames_agrees_with_the_sweep():
+    frames = _random_frames(seed=1)
+    result = detect.score_frames(frames, conf=0.4)
+    counts = detect.sweep_counts(frames, detect.THRESHOLDS, [0.4])[0]
+    assert result["thresholds"]["0.50"]["TP"] == counts[0, 0]

@@ -124,3 +124,13 @@ def test_detect_and_score_use_the_same_frames_as_the_loader(partial, tmp_path):
         )
     assert detect.score_frames(detect.load_frames([partial], "validate", dets))["SD"] == 1.0
     assert score(tracks, "validate", [partial])["COMBINED"]["IDF1"] == 1.0
+
+
+def test_limit_loads_only_the_first_chunks_by_id(tmp_path):
+    root = make_release(tmp_path / "limited", chunks=(("02", "01"), ("01", "01")), frames=4)
+    for image in (root / "validate" / "0201" / "images").glob("*.jpg"):
+        image.unlink()  # a later chunk that would fail to load, if it were opened
+    (chunk,) = load_release(root, split="validate", check=False, limit=1)
+    assert chunk.chunk_id == "0101"
+    with pytest.raises(DatasetError, match="missing image"):
+        load_release(root, split="validate", check=False)

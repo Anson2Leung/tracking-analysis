@@ -55,11 +55,19 @@ def prepare(
     *,
     copy: bool = False,
     max_images: int | None = None,
+    train_stride: int = 1,
+    valid_stride: int = 1,
 ) -> dict[str, Path]:
     """Write the RF-DETR tree and return the annotation path per release split.
 
-    ``max_images`` keeps about that many evenly spaced images per split (smoke runs).
+    ``train_stride`` / ``valid_stride`` keep every Nth image of that split. Neighbouring video
+    frames are nearly identical, so a stride of 4 or 5 cuts an epoch several times over for
+    little loss. ``max_images`` keeps about that many evenly spaced images per split (smoke
+    runs).
     """
+    if train_stride < 1 or valid_stride < 1:
+        raise ConvertError("strides must be at least 1")
+    strides = {"train": train_stride, "validate": valid_stride}
     yolox_root, out = Path(yolox_root), Path(out)
     if not yolox_root.is_dir():
         raise ConvertError(f"not a directory: {yolox_root}")
@@ -78,6 +86,10 @@ def prepare(
         data = json.loads((yolox_root / "annotations" / ann_name).read_text(encoding="utf-8"))
         if len(data.get("categories", [])) != 1:
             raise ConvertError(f"{ann_name}: expected the single class 'fish'")
+        if strides[split] > 1:
+            data["images"] = data["images"][:: strides[split]]
+            kept = {image["id"] for image in data["images"]}
+            data["annotations"] = [a for a in data["annotations"] if a["image_id"] in kept]
         if max_images and len(data["images"]) > max_images:
             step = -(-len(data["images"]) // max_images)
             data["images"] = data["images"][::step]
@@ -110,9 +122,22 @@ def main() -> None:
     parser.add_argument(
         "--max-images", type=int, help="keep about N evenly spaced images per split (smoke runs)"
     )
+    parser.add_argument(
+        "--train-stride", type=int, default=1, help="keep every Nth training image (default 1)"
+    )
+    parser.add_argument(
+        "--valid-stride", type=int, default=1, help="keep every Nth validation image (default 1)"
+    )
     args = parser.parse_args()
     try:
-        prepare(args.yolox_root, args.out, copy=args.copy, max_images=args.max_images)
+        prepare(
+            args.yolox_root,
+            args.out,
+            copy=args.copy,
+            max_images=args.max_images,
+            train_stride=args.train_stride,
+            valid_stride=args.valid_stride,
+        )
     except (ConvertError, OSError, ValueError) as exc:
         parser.error(str(exc))
 

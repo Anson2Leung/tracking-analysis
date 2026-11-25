@@ -220,6 +220,7 @@ def score(
                     check=False,
                     missing_annotations=missing_annotations,
                     missing_images=missing_images,
+                    limit=limit,
                 ),
                 key=lambda c: c.chunk_id,
             )[:limit]

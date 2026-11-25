@@ -94,3 +94,15 @@ def test_max_images_keeps_a_matching_subset(tmp_path):
     assert len(data["images"]) == 2
     kept = {image["id"] for image in data["images"]}
     assert {a["image_id"] for a in data["annotations"]} == kept
+
+
+def test_strides_thin_each_split_independently(tmp_path):
+    _yolox_tree(tmp_path / "coco", shards=("shard_1", "shard_2", "shard_3", "shard_4"))
+    prepare(tmp_path / "coco", tmp_path / "rf", copy=True, train_stride=2, valid_stride=4)
+    train = json.loads((tmp_path / "rf" / "train" / "_annotations.coco.json").read_text())
+    valid = json.loads((tmp_path / "rf" / "valid" / "_annotations.coco.json").read_text())
+    assert [i["id"] for i in train["images"]] == [1, 3]
+    assert [i["id"] for i in valid["images"]] == [1]
+    assert {a["image_id"] for a in train["annotations"]} == {1, 3}
+    with pytest.raises(ConvertError, match="at least 1"):
+        prepare(tmp_path / "coco", tmp_path / "rf2", train_stride=0)

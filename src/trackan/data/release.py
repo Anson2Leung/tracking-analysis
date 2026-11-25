@@ -7,6 +7,7 @@ import json
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -141,6 +142,18 @@ def _read_boxes(cid: str, ann_path: Path, check: bool) -> dict[str, list[Box]]:
     return by_image
 
 
+IO_THREADS = 16  # image headers are read in parallel: one file open each, slow on network disks
+
+
+def _probe(path: Path) -> tuple[int, int] | None:
+    """Image size (width, height), or None when the file does not exist."""
+    try:
+        with Image.open(path) as im:
+            return im.size
+    except FileNotFoundError:
+        return None
+
+
 def _read_frames(
     cid: str,
     folder: Path,
@@ -155,16 +168,17 @@ def _read_frames(
     the number dropped.
     """
     frames, dropped = [], 0
-    for f in entry["frames"]:
-        path = folder / "images" / f["image"]
-        if not path.is_file():
+    paths = [folder / "images" / f["image"] for f in entry["frames"]]
+    with ThreadPoolExecutor(IO_THREADS) as pool:
+        sizes = list(pool.map(_probe, paths))
+    for f, path, size in zip(entry["frames"], paths, sizes, strict=True):
+        if size is None:
             if not skip_missing:
                 _fail(cid, f"missing image {path}", f["number"])
             by_image.pop(f["image"], None)
             dropped += 1
             continue
-        with Image.open(path) as im:
-            width, height = im.size
+        width, height = size
         boxes = by_image.pop(f["image"], [])
         number = len(frames) + 1 if skip_missing else f["number"]
         frames.append(Frame(number, path.resolve(), f["source_number"], width, height, boxes))
@@ -236,6 +250,7 @@ def load_release(
     progress: Callable[[int, int, Chunk], None] | None = None,
     missing_annotations: str = "error",
     missing_images: str = "error",
+    limit: int | None = None,
 ) -> list[Chunk]:
     """Load every chunk of one or more release roots (one per wave), optionally one split.
 
@@ -245,6 +260,8 @@ def load_release(
     ``empty`` loads it with no boxes. ``missing_images`` says what to do with a manifest frame
     whose image file is absent: ``error`` (default) fails; ``skip`` drops the frame, renumbers the
     rest 1..N and leaves out chunks that end up with no frames (a warning counts both).
+    ``limit`` loads only the first N chunks by chunk id (the others are never opened, which
+    matters on a big release); ``release_chunks`` in ``trackan.track.sequences`` picks the same.
     """
     if missing_annotations not in MISSING_ANNOTATIONS:
         raise ValueError(f"missing_annotations must be one of {MISSING_ANNOTATIONS}")
@@ -255,6 +272,7 @@ def load_release(
         roots = [roots]
     chunks: dict[str, Chunk] = {}
     frames_seen: dict[tuple[str, int], str] = {}
+    pending: list[tuple[Path, str, dict]] = []
     for root in map(Path, roots):
         manifest = _read_manifest(root)
         entries = [e for e in manifest["chunks"] if split is None or e["split"] == split]
@@ -267,33 +285,38 @@ def load_release(
                     stacklevel=2,
                 )
             entries = kept
-        for done, entry in enumerate(entries, 1):
-            cid = entry["chunk_id"]
-            if cid in chunks:
-                raise DatasetError(f"chunk {cid}: appears in more than one release root")
-            chunk, dropped = _load_chunk(
-                root,
-                entry,
-                check,
-                str(manifest.get("release_id", "")),
-                empty_ok=missing_annotations == "empty",
-                skip_images=missing_images == "skip",
-            )
-            frames_dropped += dropped
-            if not chunk.frames:
-                chunks_emptied += 1
-                continue
-            for f in chunk.frames:
-                key = (chunk.recording_id, f.source_number)
-                if key in frames_seen:
-                    raise DatasetError(
-                        f"chunk {cid}: source frame {f.source_number} of recording "
-                        f"{chunk.recording_id} is also in chunk {frames_seen[key]}"
-                    )
-                frames_seen[key] = cid
-            chunks[cid] = chunk
-            if progress is not None:
-                progress(done, len(entries), chunk)
+        pending += [(root, str(manifest.get("release_id", "")), e) for e in entries]
+    if limit is not None:
+        pending.sort(key=lambda item: item[2]["chunk_id"])
+    for done, (root, release_id, entry) in enumerate(pending, 1):
+        if limit is not None and len(chunks) >= limit:
+            break
+        cid = entry["chunk_id"]
+        if cid in chunks:
+            raise DatasetError(f"chunk {cid}: appears in more than one release root")
+        chunk, dropped = _load_chunk(
+            root,
+            entry,
+            check,
+            release_id,
+            empty_ok=missing_annotations == "empty",
+            skip_images=missing_images == "skip",
+        )
+        frames_dropped += dropped
+        if not chunk.frames:
+            chunks_emptied += 1
+            continue
+        for f in chunk.frames:
+            key = (chunk.recording_id, f.source_number)
+            if key in frames_seen:
+                raise DatasetError(
+                    f"chunk {cid}: source frame {f.source_number} of recording "
+                    f"{chunk.recording_id} is also in chunk {frames_seen[key]}"
+                )
+            frames_seen[key] = cid
+        chunks[cid] = chunk
+        if progress is not None:
+            progress(done, len(pending), chunk)
     if frames_dropped:
         warnings.warn(
             f"dropped {frames_dropped} manifest frames without an image file"
