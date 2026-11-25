@@ -118,3 +118,15 @@ def test_oracle_boxes_have_unit_confidence(release):
     seq = release_inputs([release], "validate", None, True)[0]
     assert seq.boxes[0].shape == (2, 5)
     assert np.all(seq.boxes[0][:, 4] == 1.0)
+
+
+def test_truth_tracks_score_perfectly_even_with_missing_frames(tmp_path):
+    from trackan.track.run_tracker import truth_tracks
+
+    root = make_release(tmp_path / "gappy", frames=12)
+    for image in sorted((root / "validate" / "0101" / "images").glob("*.jpg"))[1::3]:
+        image.unlink()  # irregular gaps, like the competition data
+    with pytest.warns(UserWarning):
+        truth_tracks([root], "validate", tmp_path / "tracks")
+        scores = score(tmp_path / "tracks", "validate", [root])
+    assert scores["COMBINED"]["IDF1"] == 1.0 and scores["COMBINED"]["IDSW"] == 0

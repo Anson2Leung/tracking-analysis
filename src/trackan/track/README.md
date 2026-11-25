@@ -121,7 +121,7 @@ environment variables through `sbatch --export`:
 | `BYTETRACK_REPO` | unset | A ByteTrack checkout, on `PYTHONPATH` just for the `bytetrack` tracker. Also install `lap` and `cython_bbox` in the environment. Unset or broken: `bytetrack` is skipped and the other trackers still run. |
 | `TRACKERS` | `iou bytetrack` | Trackers to run; `package.module:factory` works. |
 | `STAGES` | `check oracle detect track score` | Stages to run, for example `"track score"` to re-track existing det files. |
-| `ORACLE_MIN_IDF1` | `0.95` | The job fails if the oracle scores below this. |
+| `ORACLE_MIN_IDF1` | `0.999` | The job fails if the release's own identities, scored as tracks, fall below this (a check of loading and scoring, not of a tracker). The IoU tracker on ground-truth boxes is also run as a reference without a gate. |
 | `DETECT_ARGS` | none | Extra arguments for `trackan.track.write_detections`, such as `--conf 0.05`. |
 
 For example, to include ByteTrack and re-run only tracking and scoring:

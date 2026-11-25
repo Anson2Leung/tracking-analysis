@@ -193,6 +193,42 @@ def passthrough(
     return written
 
 
+def truth_tracks(
+    roots: Sequence[str | Path],
+    split: str,
+    out_dir: str | Path,
+    overwrite: bool = False,
+    limit: int | None = None,
+    missing_annotations: str = "skip",
+    missing_images: str = "skip",
+) -> list[Path]:
+    """Write the release's own ground-truth identities as track files (a perfect tracker).
+
+    Scoring these must give exactly 1.0, whatever the frame spacing, so it checks the loader,
+    frame numbering and ground-truth conversion without involving any tracker.
+    """
+    chunks = load_release(
+        list(roots),
+        split=split,
+        check=False,
+        missing_annotations=missing_annotations,
+        missing_images=missing_images,
+        limit=limit,
+    )
+    out_dir, written = Path(out_dir), []
+    for chunk in chunks:
+        target = out_dir / f"{chunk.chunk_id}.txt"
+        if target.exists() and not overwrite:
+            raise FileExistsError(f"{target} already exists; pass --overwrite to replace it")
+        rows = [
+            (frame.number, box.track_id, box.x, box.y, box.w, box.h, 1.0)
+            for frame in chunk.frames
+            for box in frame.boxes
+        ]
+        written.append(write_tracker(target, rows))
+    return written
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--release-root", nargs="+", help="release root(s); sequences are chunks")
@@ -251,7 +287,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         options[key] = parse_value(value)
 
     try:
-        if args.tracker == PASSTHROUGH:
+        if args.tracker == PASSTHROUGH and args.from_release:
+            written = truth_tracks(
+                args.release_root,
+                args.split,
+                args.out,
+                args.overwrite,
+                args.max_sequences,
+                args.missing_annotations,
+                args.missing_images,
+            )
+        elif args.tracker == PASSTHROUGH:
             if not args.detections:
                 parser.error("passthrough needs --detections with track ids")
             names = (
@@ -263,6 +309,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         check=False,
                         missing_annotations=args.missing_annotations,
                         missing_images=args.missing_images,
+                        limit=args.max_sequences,
                     )
                 ]
                 if args.release_root

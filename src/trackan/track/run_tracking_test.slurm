@@ -59,7 +59,8 @@ set -Eeuo pipefail
 #   MAX_SEQUENCES    only the first N chunks by id (smoke runs)
 #   MISSING_ANNOTATIONS  chunks without annotations.json: skip (default), empty or error
 #   BOOTSTRAP        resamples for the report's confidence intervals (default 1000, 0 = off)
-#   ORACLE_MIN_IDF1  oracle IDF1 below this fails the job (default: 0.95)
+#   ORACLE_MIN_IDF1  the release's own identities scored as tracks must reach this IDF1, or the
+#                    job fails (default: 0.999; it checks the loader and scoring, not a tracker)
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
 #   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
@@ -81,7 +82,7 @@ MAX_SEQUENCES="${MAX_SEQUENCES:-}"
 MISSING_ANNOTATIONS="${MISSING_ANNOTATIONS:-skip}"
 TRACKER_ARGS="${TRACKER_ARGS:-}"
 BOOTSTRAP="${BOOTSTRAP:-1000}"
-ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.95}"
+ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.999}"
 DETECT_ARGS="${DETECT_ARGS:-}"
 DET_CONF="${DET_CONF:-0.5}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
@@ -231,13 +232,14 @@ PY
 
 # --- oracle --------------------------------------------------------------------------------
 if want oracle; then
-  step "oracle: ground-truth boxes -> iou tracker -> score"
+  step "oracle: the release's own identities as tracks -> score (the pipeline must be perfect)"
   "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-    --from-release --tracker iou --out "$OUT_DIR/oracle/tracks" --overwrite "${SEQ_ARGS[@]}"
+    --from-release --tracker passthrough --out "$OUT_DIR/oracle/truth_tracks" --overwrite \
+    "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-    --tracks "$OUT_DIR/oracle/tracks" --json "$OUT_DIR/oracle/scores/iou.json" \
+    --tracks "$OUT_DIR/oracle/truth_tracks" --json "$OUT_DIR/oracle/scores/truth.json" \
     --metrics full "${SEQ_ARGS[@]}"
-  "$PYTHON_BIN" - "$OUT_DIR/oracle/scores/iou.json" "$ORACLE_MIN_IDF1" <<'PY'
+  "$PYTHON_BIN" - "$OUT_DIR/oracle/scores/truth.json" "$ORACLE_MIN_IDF1" <<'PY'
 import json
 import sys
 
@@ -245,8 +247,16 @@ idf1 = json.load(open(sys.argv[1]))["COMBINED"]["IDF1"]
 minimum = float(sys.argv[2])
 print(f"oracle IDF1 = {idf1:.4f} (minimum {minimum})")
 if idf1 < minimum:
-    raise SystemExit("oracle IDF1 is too low: the tracking or scoring code path is broken")
+    raise SystemExit("oracle IDF1 is too low: loading, frame numbering or scoring is broken")
 PY
+  # Reference only, no gate: a tracker run on perfect boxes. It loses identities when frames
+  # are missing, because fish move farther between the frames that remain.
+  step "oracle reference: ground-truth boxes -> iou tracker -> score"
+  "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$RELEASE_ROOT" --split "$SPLIT" \
+    --from-release --tracker iou --out "$OUT_DIR/oracle/tracks" --overwrite "${SEQ_ARGS[@]}"
+  "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
+    --tracks "$OUT_DIR/oracle/tracks" --json "$OUT_DIR/oracle/scores/iou.json" \
+    --metrics full "${SEQ_ARGS[@]}"
 fi
 
 # --- detect --------------------------------------------------------------------------------
