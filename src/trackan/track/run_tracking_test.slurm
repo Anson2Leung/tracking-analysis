@@ -28,7 +28,7 @@ set -Eeuo pipefail
 # PYTHON_BIN (cu130, needs compute capability >= 7.5) cannot run on it, as on the V100 (CC 7.0),
 # it automatically uses a cu126 torch from TORCH_FALLBACK_DIR, installing it there on first use.
 # To avoid the install, run once on a login node (version = your torch's, e.g. 2.14.1):
-#   $PYTHON_BIN -m pip install --target $SCRATCH/torch-cu126 torch==<version> torchvision \
+#   uv pip install --python $PYTHON_BIN --target $SCRATCH/torch-cu126 torch==<version> torchvision \
 #       --index-url https://download.pytorch.org/whl/cu126
 # Koa GPUs: NV-A30 (ampere), NV-RTX-A4000 (ampere), NV-RTX5000 (turing), NV-V100-SXM2 (volta).
 # To restrict the GPU type, pass options to sbatch (they beat the #SBATCH lines), for example:
@@ -62,6 +62,8 @@ set -Eeuo pipefail
 #   ORACLE_MIN_IDF1  the release's own identities scored as tracks must reach this IDF1, or the
 #                    job fails (default: 0.999; it checks the loader and scoring, not a tracker)
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
+#   UV_BIN           uv used to install the fallback torch (default: uv on PATH, else ~/.local/bin/uv;
+#                    pip in PYTHON_BIN is used only when uv is missing)
 #   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
 
@@ -87,6 +89,7 @@ DETECT_ARGS="${DETECT_ARGS:-}"
 DET_CONF="${DET_CONF:-0.5}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
 TORCH_FALLBACK_INDEX="${TORCH_FALLBACK_INDEX:-https://download.pytorch.org/whl/cu126}"
+UV_BIN="${UV_BIN:-$(command -v uv 2>/dev/null || echo "$HOME/.local/bin/uv")}"
 
 # SLURM runs a staged copy of this script, so work from where sbatch was invoked.
 [[ -d "${SLURM_SUBMIT_DIR:-}" ]] && cd "$SLURM_SUBMIT_DIR"  # unset or stale (interactive session): stay put
@@ -142,12 +145,22 @@ gpu_preflight() {
   if [[ ! -f "$TORCH_FALLBACK_DIR/torch/version.py" ]]; then
     local version
     version="$("$PYTHON_BIN" -c "import torch; print(torch.__version__.split('+')[0])")"
+    # Prefer uv (the environment is uv-managed and usually has no pip); use pip only as a backup.
+    local install=()
+    if [[ -x "$UV_BIN" ]]; then
+      install=("$UV_BIN" pip install --python "$PYTHON_BIN")
+    elif "$PYTHON_BIN" -m pip --version >/dev/null 2>&1; then
+      install=("$PYTHON_BIN" -m pip install)
+    else
+      die "cannot install the fallback torch: no uv at '$UV_BIN' (set UV_BIN) and no pip in" \
+        "$PYTHON_BIN. Or resubmit with --constraint='ampere&no_mig' to avoid this GPU"
+    fi
+    install+=(--target "$TORCH_FALLBACK_DIR" "torch==$version" torchvision
+      --index-url "$TORCH_FALLBACK_INDEX")
     echo "Installing torch==$version ($TORCH_FALLBACK_INDEX) into $TORCH_FALLBACK_DIR (one time)"
-    "$PYTHON_BIN" -m pip install --target "$TORCH_FALLBACK_DIR" "torch==$version" torchvision \
-      --index-url "$TORCH_FALLBACK_INDEX" \
+    "${install[@]}" \
       || die "fallback torch install failed (compute nodes may have no internet). Run once on a" \
-        "login node: $PYTHON_BIN -m pip install --target $TORCH_FALLBACK_DIR torch==$version" \
-        "torchvision --index-url $TORCH_FALLBACK_INDEX   -- or resubmit with" \
+        "login node: $(printf '%q ' "${install[@]}")  -- or resubmit with" \
         "--constraint='ampere&no_mig' to avoid this GPU"
   fi
   TORCH_OVERLAY="$TORCH_FALLBACK_DIR"
