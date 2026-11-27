@@ -91,6 +91,13 @@ def test_cli_writes_report_and_csv_files(out_dir, capsys):
     assert "wrote" in capsys.readouterr().out
 
 
+def test_run_info_is_shown_under_the_title(out_dir, capsys):
+    report.main([str(out_dir), "--run-info", "Job 123 (log tracking-test-123.out)"])
+    paragraphs = (out_dir / "report.md").read_text().split("\n\n")
+    assert paragraphs[0] == "# Evaluation report"
+    assert paragraphs[1] == "Run: Job 123 (log tracking-test-123.out)"
+
+
 def test_plots_are_written(out_dir):
     report.main([str(out_dir), "--plots"])
     assert (out_dir / "detection_f1_vs_iou.png").is_file()

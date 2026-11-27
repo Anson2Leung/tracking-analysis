@@ -185,6 +185,7 @@ gpu_preflight() {
 mkdir -p "$OUT_DIR" 2>/dev/null || die "cannot create the output directory $OUT_DIR. If it" \
   "starts with /runs, \$SCRATCH was empty in the shell you submitted from: run" \
   "'source ~/koa_env.sh' and resubmit (expected: $SCRATCH/runs/<name>)."
+echo "Job: ${SLURM_JOB_ID:-local}   Commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Output directory: $OUT_DIR"
 echo "Release: $RELEASE_ROOT ($SPLIT)   Stages: $STAGES   Detectors: $DETECTORS   Trackers: $TRACKERS"
 
@@ -371,7 +372,19 @@ fi
 # --- report --------------------------------------------------------------------------------
 if want report; then
   step "report: detection and tracking tables, CSV files, plots"
-  "$PYTHON_BIN" -m trackan.score.report "$OUT_DIR" --plots --bootstrap "$BOOTSTRAP"
+  # One line under the report's title naming the job (its log is tracking-test-<job>.out) and the
+  # settings, so a downloaded report.md can be matched to the run that wrote it.
+  run_info="Job ${SLURM_JOB_ID:-local} (log tracking-test-${SLURM_JOB_ID:-local}.out),"
+  run_info+=" $(date '+%Y-%m-%d %H:%M') on $(hostname), commit"
+  run_info+=" $(git rev-parse --short HEAD 2>/dev/null || echo unknown); release $RELEASE_ROOT"
+  run_info+=" ($SPLIT); stages: $STAGES; detectors: $DETECTORS; trackers: $TRACKERS"
+  for tracker in $TRACKERS; do
+    tracker_var="TRACKER_ARGS_${tracker//[^A-Za-z0-9]/_}"
+    [[ -n "${!tracker_var:-}" ]] && run_info+="; $tracker args: ${!tracker_var}"
+  done
+  [[ -n "$TRACKER_ARGS" ]] && run_info+="; args for all trackers: $TRACKER_ARGS"
+  "$PYTHON_BIN" -m trackan.score.report "$OUT_DIR" --plots --bootstrap "$BOOTSTRAP" \
+    --run-info "$run_info"
 fi
 
 echo

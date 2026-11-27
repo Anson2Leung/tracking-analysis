@@ -232,14 +232,20 @@ def interval_section(results: dict, resamples: int) -> str:
     return "\n\n".join(parts) if len(parts) > 1 else ""
 
 
-def build_report(results: dict, bootstrap: int = 0) -> tuple[str, dict[str, list[dict]]]:
-    """The Markdown report and the rows of the CSV files."""
+def build_report(
+    results: dict, bootstrap: int = 0, run_info: str | None = None
+) -> tuple[str, dict[str, list[dict]]]:
+    """The Markdown report and the rows of the CSV files.
+
+    ``run_info`` (which job and settings produced the report) is shown under the title.
+    """
     detection_md, detection_rows = detection_section(results)
     tracking_md, combined_rows, sequence_rows = tracking_sections(results)
     intervals = interval_section(results, bootstrap) if bootstrap else ""
     text = "\n\n".join(
         [
             "# Evaluation report",
+            *([f"Run: {run_info}"] if run_info else []),
             "Percent values except counts (IDSW, Frag, MT, PT, ML, TP/FP/FN and the like). "
             "**Bold** marks the best detector/tracker pair in each column "
             "(the oracle, which tracks ground-truth boxes, is a reference only).",
@@ -334,6 +340,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         metavar="N",
         help="add 95%% intervals from N bootstrap resamples over chunks (e.g. 1000)",
     )
+    parser.add_argument(
+        "--run-info",
+        metavar="TEXT",
+        help="one line saying which job and settings produced this report, shown under the title",
+    )
     args = parser.parse_args(argv)
     try:
         results = load_results(args.out_dir)
@@ -341,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         sys.exit(f"error: {exc}")
     target = args.out or args.out_dir
     target.mkdir(parents=True, exist_ok=True)
-    text, rows = build_report(results, args.bootstrap)
+    text, rows = build_report(results, args.bootstrap, args.run_info)
     (target / "report.md").write_text(text, encoding="utf-8")
     write_csv(target / "detection.csv", rows["detection"])
     write_csv(target / "tracking.csv", rows["tracking"])
