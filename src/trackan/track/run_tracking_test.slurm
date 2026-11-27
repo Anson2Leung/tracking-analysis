@@ -67,6 +67,17 @@ set -Eeuo pipefail
 #   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
 
+# A setting passed but empty usually means a variable was unset in the submitting shell (for
+# example RELEASE_ROOT=$ROOT without `source ~/koa_env.sh`). The defaults below would hide that
+# and silently evaluate other data, so stop instead.
+for var in RELEASE_ROOT SPLIT PYTHON_BIN DETECTORS EXP_FILE CHECKPOINT RFDETR_CHECKPOINT YOLOX_REPO; do
+  if [[ -n "${!var+set}" && -z "${!var}" ]]; then
+    echo "ERROR: $var was passed but is empty; a variable was probably unset in the shell you" \
+      "submitted from. Run 'source ~/koa_env.sh', check with 'echo \$SCRATCH \$ROOT', and resubmit." >&2
+    exit 1
+  fi
+done
+
 SCRATCH="/home/ansonl32/koa_scratch"
 OUT_DIR="${1:-$SCRATCH/runs/tracking-test-${SLURM_JOB_ID:-local}}"
 RELEASE_ROOT="${RELEASE_ROOT:-$SCRATCH/fishtrack23_clean/data/shard_4}"
@@ -171,7 +182,9 @@ gpu_preflight() {
 [[ -x "$PYTHON_BIN" || -n "$(command -v "$PYTHON_BIN" 2>/dev/null)" ]] \
   || die "PYTHON_BIN not found: $PYTHON_BIN (set PYTHON_BIN to the environment with trackan installed)"
 [[ -f "$RELEASE_ROOT/manifest.json" ]] || die "no manifest.json in RELEASE_ROOT: $RELEASE_ROOT"
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR" 2>/dev/null || die "cannot create the output directory $OUT_DIR. If it" \
+  "starts with /runs, \$SCRATCH was empty in the shell you submitted from: run" \
+  "'source ~/koa_env.sh' and resubmit (expected: $SCRATCH/runs/<name>)."
 echo "Output directory: $OUT_DIR"
 echo "Release: $RELEASE_ROOT ($SPLIT)   Stages: $STAGES   Detectors: $DETECTORS   Trackers: $TRACKERS"
 
