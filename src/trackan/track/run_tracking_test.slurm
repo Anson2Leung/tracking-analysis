@@ -377,7 +377,15 @@ if want report; then
   run_info="Job ${SLURM_JOB_ID:-local} (log tracking-test-${SLURM_JOB_ID:-local}.out),"
   run_info+=" $(date '+%Y-%m-%d %H:%M') on $(hostname), commit"
   run_info+=" $(git rev-parse --short HEAD 2>/dev/null || echo unknown); release $RELEASE_ROOT"
-  run_info+=" ($SPLIT); stages: $STAGES; detectors: $DETECTORS; trackers: $TRACKERS"
+  run_info+=" ($SPLIT); stages: $STAGES; detectors: $DETECTORS"
+  for detector in $DETECTORS; do
+    case "$detector" in
+      yolox) run_info+="; yolox checkpoint: $CHECKPOINT" ;;
+      rfdetr) run_info+="; rfdetr checkpoint: $RFDETR_CHECKPOINT" ;;
+    esac
+  done
+  want detect || run_info+=" (detect stage not run: detections came from an earlier job)"
+  run_info+="; trackers: $TRACKERS"
   for tracker in $TRACKERS; do
     tracker_var="TRACKER_ARGS_${tracker//[^A-Za-z0-9]/_}"
     [[ -n "${!tracker_var:-}" ]] && run_info+="; $tracker args: ${!tracker_var}"
