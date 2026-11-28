@@ -554,3 +554,22 @@ What the real package looks like (checked on Koa):
   lists fish for them, so they are unlabeled (not empty) and are skipped. About 71 validation
   frames in 4 chunks are labeled with an image, so tracking scores there are very noisy and
   detection scores on the supplement are the more reliable number.
+
+### Drawing ground truth next to tracks
+
+`trackan.track.visualize` draws one chunk for one detector and tracker: ground truth on the left,
+the tracker's boxes on the right, each box coloured and labelled by its track id (the right side
+also shows the confidence). It reads an evaluation run's `OUT_DIR/<detector>/tracks/<tracker>/`
+and the release the run used, needs no GPU, and loads only the chosen chunk.
+
+    # which chunks have tracks (frames, ground-truth and predicted box counts)
+    $PY -m trackan.track.visualize $SCRATCH/runs/comp-validate-e10 --release-root $ROOT \
+      --split validate --detector rfdetr --tracker boxmot:bytetrack --list
+    # draw one chunk
+    $PY -m trackan.track.visualize $SCRATCH/runs/comp-validate-e10 --release-root $ROOT \
+      --split validate --detector rfdetr --tracker boxmot:bytetrack --chunk <id>
+
+It writes `frame_0001.png`, ... and `<chunk>.mp4` (when OpenCV is installed) to
+`OUT_DIR/viz/<detector>_<tracker>_<chunk>/`. Options: `--frames 1-50`, `--max-width` (default
+1920, 0 keeps full size), `--fps` (default 10), `--no-video`, `--out DIR`. Ground-truth and
+predicted ids are numbered independently; look for one fish keeping one id over time.

@@ -34,6 +34,7 @@ trackan-write-detections = "trackan.track.write_detections:main"
 trackan-score-track = "trackan.score.track:main"
 trackan-score-detect = "trackan.score.detect:main"
 trackan-report = "trackan.score.report:main"
+trackan-visualize = "trackan.track.visualize:main"
 trackan-prepare-rfdetr = "trackan.track.baseline.prepare_rfdetr_dataset:main"
 trackan-train-rfdetr = "trackan.track.baseline.train_rfdetr:main"
 

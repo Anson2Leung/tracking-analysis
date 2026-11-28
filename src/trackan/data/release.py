@@ -251,6 +251,7 @@ def load_release(
     missing_annotations: str = "error",
     missing_images: str = "error",
     limit: int | None = None,
+    chunk_ids: Iterable[str] | None = None,
 ) -> list[Chunk]:
     """Load every chunk of one or more release roots (one per wave), optionally one split.
 
@@ -262,7 +263,9 @@ def load_release(
     rest 1..N and leaves out chunks that end up with no frames (a warning counts both).
     ``limit`` loads only the first N chunks by chunk id (the others are never opened, which
     matters on a big release); ``release_chunks`` in ``trackan.track.sequences`` picks the same.
+    ``chunk_ids`` loads only those chunks (the rest are never opened).
     """
+    wanted = None if chunk_ids is None else set(chunk_ids)
     if missing_annotations not in MISSING_ANNOTATIONS:
         raise ValueError(f"missing_annotations must be one of {MISSING_ANNOTATIONS}")
     if missing_images not in MISSING_IMAGES:
@@ -275,7 +278,12 @@ def load_release(
     pending: list[tuple[Path, str, dict]] = []
     for root in map(Path, roots):
         manifest = _read_manifest(root)
-        entries = [e for e in manifest["chunks"] if split is None or e["split"] == split]
+        entries = [
+            e
+            for e in manifest["chunks"]
+            if (split is None or e["split"] == split)
+            and (wanted is None or e["chunk_id"] in wanted)
+        ]
         if missing_annotations == "skip":
             kept = [e for e in entries if has_annotations(root, e)]
             if len(kept) < len(entries):
