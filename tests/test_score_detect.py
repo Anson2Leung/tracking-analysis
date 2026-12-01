@@ -144,3 +144,21 @@ def test_score_frames_agrees_with_the_sweep():
     result = detect.score_frames(frames, conf=0.4)
     counts = detect.sweep_counts(frames, detect.THRESHOLDS, [0.4])[0]
     assert result["thresholds"]["0.50"]["TP"] == counts[0, 0]
+
+
+def test_optimal_matching_beats_greedy_on_contested_ground_truth():
+    # det 0 prefers gt 0 (0.9) but also fits gt 1 (0.6); det 1 fits only gt 0 (0.7).
+    # Greedy would give det 0 -> gt 0 and leave det 1 unmatched (1 match); optimal gives 2.
+    ious = np.array([[0.9, 0.6], [0.7, 0.0]])
+    assert detect.optimal_matches(ious, 0.5) == 2
+
+
+def test_matching_maximizes_matches_before_total_iou():
+    # one pairing has a higher IoU sum (0.95 + 0.0) but only one match; the other has two
+    ious = np.array([[0.95, 0.5], [0.5, 0.0]])
+    assert detect.optimal_matches(ious, 0.5) == 2
+
+
+def test_optimal_matches_handles_empty_and_below_threshold():
+    assert detect.optimal_matches(np.zeros((0, 3)), 0.5) == 0
+    assert detect.optimal_matches(np.array([[0.4]]), 0.5) == 0

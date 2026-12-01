@@ -3,8 +3,8 @@
     SD = (1 / |T|) * sum over tau in T of F1(tau)
 
 ``|T|`` is 8. For each threshold ``tau`` a detection is a true positive when it overlaps a
-still-unmatched ground-truth box with IoU >= ``tau`` (one-to-one, detections taken in
-descending score order, each matched to its best-overlapping free ground-truth box). Counts
+ground-truth box with IoU >= ``tau`` in an optimal one-to-one matching (most matches first,
+then the largest total IoU, as in CDC Document 04; scores only decide the cut-off). Counts
 are summed over every frame of every sequence, then ``F1 = 2 TP / (2 TP + FP + FN)``, which
 equals the harmonic mean of precision and recall. A frame with neither boxes nor detections
 adds nothing; a score of 0 results when there are no true positives at all.
@@ -31,6 +31,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from trackan.data.mot import read_rows
 from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
@@ -60,31 +61,26 @@ def match_frame(gt: np.ndarray, det: np.ndarray, tau: float) -> tuple[int, int, 
     """(TP, FP, FN) of one frame. ``det`` rows are ``x1, y1, x2, y2, score``."""
     if len(det) == 0:
         return 0, 0, len(gt)
-    det = det[np.argsort(-det[:, 4], kind="stable")]
-    tp = int(_greedy_flags(iou_matrix(det, gt), len(gt), tau).sum())
+    tp = optimal_matches(iou_matrix(det, gt), tau)
     return tp, len(det) - tp, len(gt) - tp
 
 
-def _greedy_flags(ious: np.ndarray, n_gt: int, tau: float) -> np.ndarray:
-    """Which detections are true positives, for detections sorted by descending score.
+def optimal_matches(ious: np.ndarray, tau: float) -> int:
+    """Number of one-to-one matches with IoU >= ``tau`` (detections x ground truth).
 
-    Each detection takes its best-overlapping ground-truth box that is still free, and counts
-    as a hit when that IoU is at least ``tau``. A detection's outcome depends only on the
-    detections scored above it, so dropping low-score detections never changes the others.
+    The matching maximizes the number of matches first and the total IoU of the matched
+    pairs second, independent of detection scores. Weights are ``BIG + IoU`` for admissible
+    pairs, with ``BIG`` above any possible IoU total, so the assignment solver cannot trade a
+    match for IoU.
     """
-    flags = np.zeros(len(ious), dtype=bool)
-    if n_gt == 0:
-        return flags
-    taken = np.zeros(n_gt, dtype=bool)
-    for i, row in enumerate(ious):
-        if row.max() < tau:
-            continue
-        candidates = np.where(taken, -1.0, row)
-        best = int(np.argmax(candidates))
-        if candidates[best] >= tau:
-            taken[best] = True
-            flags[i] = True
-    return flags
+    if ious.size == 0:
+        return 0
+    admissible = ious >= tau
+    if not admissible.any():
+        return 0
+    weights = np.where(admissible, ious + (min(ious.shape) + 1.0), 0.0)
+    rows, cols = linear_sum_assignment(weights, maximize=True)
+    return int(admissible[rows, cols].sum())
 
 
 def sweep_counts(
@@ -94,9 +90,8 @@ def sweep_counts(
 ) -> np.ndarray:
     """``[conf, threshold] -> (TP, FP, FN)`` pooled over the frames, as an int array.
 
-    Each frame is matched once per IoU threshold; every confidence cut-off then reads its
-    counts from a prefix of the score-sorted detections (see :func:`_greedy_flags`), so a
-    sweep over many cut-offs costs about the same as scoring one.
+    Optimal matching of a frame depends on which detections are kept, so each distinct set
+    of kept detections (one per cut-off that changes it) is matched once per IoU threshold.
     """
     totals = np.zeros((len(confs), len(thresholds), 3), dtype=np.int64)
     cuts = -np.asarray(confs, dtype=float)
@@ -108,11 +103,16 @@ def sweep_counts(
             kept = np.searchsorted(-det[order, 4], cuts, side="right")  # detections >= conf
         else:
             ious, kept = np.zeros((0, n_gt)), np.zeros(len(confs), dtype=np.int64)
-        for ti, tau in enumerate(thresholds):
-            hits = np.concatenate(([0], np.cumsum(_greedy_flags(ious, n_gt, tau))))[kept]
-            totals[:, ti, 0] += hits
-            totals[:, ti, 1] += kept - hits
-            totals[:, ti, 2] += n_gt - hits
+        solved: dict[tuple[int, int], int] = {}
+        for ci, count in enumerate(kept.tolist()):
+            for ti, tau in enumerate(thresholds):
+                key = (count, ti)
+                if key not in solved:
+                    solved[key] = optimal_matches(ious[:count], tau)
+                hits = solved[key]
+                totals[ci, ti, 0] += hits
+                totals[ci, ti, 1] += count - hits
+                totals[ci, ti, 2] += n_gt - hits
     return totals
 
 
