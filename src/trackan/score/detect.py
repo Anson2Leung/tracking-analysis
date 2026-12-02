@@ -54,7 +54,19 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     area_a = np.prod(a[:, 2:4] - a[:, :2], axis=1)
     area_b = np.prod(b[:, 2:4] - b[:, :2], axis=1)
     union = area_a[:, None] + area_b[None, :] - inter
-    return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+    ious = np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
+    # Document 04: a box with non-finite coordinates or no positive width and height is invalid;
+    # it cannot match anything (it then counts as a false positive).
+    ious[~_valid_boxes(a), :] = 0.0
+    ious[:, ~_valid_boxes(b)] = 0.0
+    return np.nan_to_num(ious)
+
+
+def _valid_boxes(boxes: np.ndarray) -> np.ndarray:
+    """Rows of ``x1, y1, x2, y2`` that are finite with positive width and height."""
+    xy = boxes[:, :4]
+    with np.errstate(invalid="ignore"):
+        return np.isfinite(xy).all(axis=1) & (xy[:, 2] > xy[:, 0]) & (xy[:, 3] > xy[:, 1])
 
 
 def match_frame(gt: np.ndarray, det: np.ndarray, tau: float) -> tuple[int, int, int]:
