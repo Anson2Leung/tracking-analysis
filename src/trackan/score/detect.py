@@ -36,6 +36,7 @@ from scipy.optimize import linear_sum_assignment
 from trackan.data.mot import read_rows
 from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 
+BOUNDS_TOLERANCE = 0.5  # pixels a box may stick out of the image (rounding), see mask_outside
 THRESHOLDS = tuple(round(0.50 + 0.05 * i, 2) for i in range(8))  # 0.50 ... 0.85
 CONF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05 ... 0.95
 
@@ -60,6 +61,23 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     ious[~_valid_boxes(a), :] = 0.0
     ious[:, ~_valid_boxes(b)] = 0.0
     return np.nan_to_num(ious)
+
+
+def mask_outside(det: np.ndarray, width: float, height: float, tolerance: float) -> np.ndarray:
+    """Make detections outside the image invalid (zero width), return how many there were.
+
+    CDC Document 04 treats a box outside the permitted image bounds as invalid: it cannot
+    match a fish and counts as a false positive. ``det`` rows are ``x1, y1, x2, y2, ...`` and
+    are changed in place; ``tolerance`` pixels of overshoot are allowed.
+    """
+    outside = (
+        (det[:, 0] < -tolerance)
+        | (det[:, 1] < -tolerance)
+        | (det[:, 2] > width + tolerance)
+        | (det[:, 3] > height + tolerance)
+    )
+    det[outside, 2] = det[outside, 0]
+    return int(outside.sum())
 
 
 def _valid_boxes(boxes: np.ndarray) -> np.ndarray:
@@ -201,8 +219,13 @@ def load_sequences(
     limit: int | None = None,
     missing_annotations: str = "skip",
     missing_images: str = "skip",
+    bounds_tolerance: float | None = BOUNDS_TOLERANCE,
 ) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
-    """``{chunk id: [(gt, det) per frame]}``, detections read per chunk."""
+    """``{chunk id: [(gt, det) per frame]}``, detections read per chunk.
+
+    Detections outside the image (more than ``bounds_tolerance`` pixels; ``None`` = no check)
+    are made invalid, so they count as false positives; the number is printed to stderr.
+    """
     chunks = sorted(
         load_release(
             list(release_roots),
@@ -217,6 +240,7 @@ def load_sequences(
     if not chunks:
         raise DetectScoreError(f"no chunks in split {split!r}")
     sequences: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
+    outside = 0
     for chunk in chunks:
         frames = sequences.setdefault(chunk.chunk_id, [])
         path = Path(detections) / f"{chunk.chunk_id}.txt"
@@ -230,7 +254,16 @@ def load_sequences(
             )
         for number, frame in enumerate(chunk.frames, start=1):
             gt = np.asarray([(b.x, b.y, b.x + b.w, b.y + b.h) for b in frame.boxes], dtype=float)
-            frames.append((gt.reshape((-1, 4)), _xyxy(by_frame.get(number, []))))
+            det = _xyxy(by_frame.get(number, []))
+            if bounds_tolerance is not None:
+                outside += mask_outside(det, frame.width, frame.height, bounds_tolerance)
+            frames.append((gt.reshape((-1, 4)), det))
+    if outside:
+        print(
+            f"note: {outside} detection(s) lie outside the image and count as false positives "
+            "(Document 04: invalid boxes)",
+            file=sys.stderr,
+        )
     return sequences
 
 
@@ -280,6 +313,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
     add_missing_annotations_argument(parser)
+    parser.add_argument(
+        "--bounds-tolerance",
+        type=float,
+        default=BOUNDS_TOLERANCE,
+        metavar="PX",
+        help="pixels a box may stick out of the image before it is invalid "
+        f"(default {BOUNDS_TOLERANCE})",
+    )
+    parser.add_argument(
+        "--no-bounds-check",
+        action="store_true",
+        help="do not treat boxes outside the image as invalid",
+    )
     parser.add_argument("--json", type=Path, help="also write the result to this JSON file")
     args = parser.parse_args(argv)
     if args.conf_from:
@@ -295,6 +341,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.max_sequences,
             args.missing_annotations,
             args.missing_images,
+            None if args.no_bounds_check else args.bounds_tolerance,
         )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

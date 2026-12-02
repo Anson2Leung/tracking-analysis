@@ -76,7 +76,9 @@ def test_worked_example_missing_detections(tmp_path):
     # Document 04: 40 of 50 frames found -> 80/90. Two fish, 40 of 50 frames each: the same ratio.
     release = make_release(tmp_path / "release", frames=50, chunks=(("01", "01"),))
     _tracks(release, tmp_path / "tracks", skip=lambda tid, n: n > 40)
-    combined = score(tmp_path / "tracks", "validate", release_roots=[release])["COMBINED"]
+    combined = score(
+        tmp_path / "tracks", "validate", release_roots=[release], bounds_tolerance=None
+    )["COMBINED"]
     assert (combined["IDTP"], combined["IDFP"], combined["IDFN"]) == (80, 0, 20)
     assert combined["IDF1"] == pytest.approx(0.889, abs=5e-4)
 
@@ -88,7 +90,7 @@ def test_worked_example_pooling_two_sequences(tmp_path):
     tracks = tmp_path / "tracks"
     _tracks(one, tracks, skip=lambda tid, n: tid == 2 and n > 20, extra_frames=5)
     _tracks(two, tracks, skip=lambda tid, n: n > 90, extra_frames=20)
-    scores = score(tracks, "validate", release_roots=[one, two])
+    scores = score(tracks, "validate", release_roots=[one, two], bounds_tolerance=None)
     first, second, total = scores["0101"], scores["0201"], scores["COMBINED"]
     assert [first[k] for k in ("IDTP", "IDFP", "IDFN")] == [50, 5, 10]
     assert [second[k] for k in ("IDTP", "IDFP", "IDFN")] == [180, 20, 20]
@@ -96,3 +98,24 @@ def test_worked_example_pooling_two_sequences(tmp_path):
     assert second["IDF1"] == pytest.approx(0.900, abs=5e-4)
     assert [total[k] for k in ("IDTP", "IDFP", "IDFN")] == [230, 25, 30]
     assert total["IDF1"] == pytest.approx(0.893, abs=5e-4)  # pooled, not the mean 0.885
+
+
+def test_boxes_outside_the_image_are_invalid_for_tracking(tmp_path):
+    # In a 50-frame chunk the fish drift past the 160 px image edge (right edge > 160.5): fish 5
+    # from frame 43 (8 boxes) and fish 9 from frame 36 (15 boxes), so 23 of 100 boxes are invalid.
+    release = make_release(tmp_path / "release", frames=50, chunks=(("01", "01"),))
+    _tracks(release, tmp_path / "tracks")
+    unchecked = score(
+        tmp_path / "tracks", "validate", release_roots=[release], bounds_tolerance=None
+    )
+    assert unchecked["COMBINED"]["IDF1"] == pytest.approx(1.0)
+    checked = score(tmp_path / "tracks", "validate", release_roots=[release])["COMBINED"]
+    assert (checked["IDTP"], checked["IDFP"], checked["IDFN"]) == (77, 23, 23)
+    assert checked["IDF1"] == pytest.approx(0.77)
+
+
+def test_detections_outside_the_image_are_false_positives(tmp_path):
+    gt = np.array([[0.0, 0, 10, 10]])
+    det = np.array([[150.0, 0, 170, 10, 0.9], [0, 0, 10, 10, 0.9]])
+    assert detect.mask_outside(det, 160, 120, 0.5) == 1
+    assert detect.match_frame(gt, det, 0.5) == (1, 1, 0)

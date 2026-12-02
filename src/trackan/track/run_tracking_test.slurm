@@ -69,6 +69,8 @@ set -Eeuo pipefail
 #   CONF_FROM_DIR    a finished run folder: each detector's cut-off is frozen at the best_conf in
 #                    $CONF_FROM_DIR/<detector>/detection_score.json (needs --sweep-conf there),
 #                    instead of DET_CONF. Choose it on validation, then score other splits with it.
+#   NO_BOUNDS_CHECK  1 = do not treat boxes outside the image as invalid (Document 04 does; the
+#                    default counts them as false positives, with 0.5 px of tolerance)
 #   SKIP_DETECTION_SCORE  1 = leave out the detection score in the score stage (tracker-only runs
 #                    on saved detections; the detection score does not depend on the tracker)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
@@ -104,6 +106,7 @@ BOOTSTRAP="${BOOTSTRAP:-1000}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.999}"
 DETECT_ARGS="${DETECT_ARGS:-}"
 SKIP_DETECTION_SCORE="${SKIP_DETECTION_SCORE:-0}"
+NO_BOUNDS_CHECK="${NO_BOUNDS_CHECK:-0}"
 DET_CONF="${DET_CONF:-0.5}"
 CONF_FROM_DIR="${CONF_FROM_DIR:-}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
@@ -115,6 +118,8 @@ UV_BIN="${UV_BIN:-$(command -v uv 2>/dev/null || echo "$HOME/.local/bin/uv")}"
 
 # Arguments that choose the same chunks in every command (detect, track and both scorers).
 SEQ_ARGS=(--missing-annotations "$MISSING_ANNOTATIONS")
+SCORE_ARGS=()
+[[ "$NO_BOUNDS_CHECK" == 1 ]] && SCORE_ARGS+=(--no-bounds-check)
 [[ -n "$MAX_SEQUENCES" ]] && SEQ_ARGS+=(--max-sequences "$MAX_SEQUENCES")
 
 want() { [[ " $STAGES " == *" $1 "* ]]; }
@@ -365,7 +370,7 @@ if want score; then
       fi
       "$PYTHON_BIN" -m trackan.score.detect --release-root "$RELEASE_ROOT" --split "$SPLIT" \
         --detections "$OUT_DIR/$detector/dets" "${conf_args[@]}" --sweep-conf \
-        --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}"
+        --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}" "${SCORE_ARGS[@]}"
     fi
     [[ -d "$OUT_DIR/$detector/tracks" ]] \
       || die "no tracks in $OUT_DIR/$detector/tracks; run the track stage first"
@@ -374,7 +379,7 @@ if want score; then
       echo "--- $detector / $name"
       "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
         --tracks "$tracks" --json "$OUT_DIR/$detector/scores/$name.json" \
-        --metrics full "${SEQ_ARGS[@]}"
+        --metrics full "${SEQ_ARGS[@]}" "${SCORE_ARGS[@]}"
     done
   done
   echo
