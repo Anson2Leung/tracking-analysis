@@ -123,22 +123,49 @@ def collect_tracks(tracks: Path, out_dir: Path) -> list[str]:
     return names
 
 
+def _gt_boxes(path: Path) -> dict[int, np.ndarray]:
+    """``{frame: [[x, y, w, h], ...]}`` from a MOT ground-truth file (empty if there is none)."""
+    boxes: dict[int, list] = defaultdict(list)
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                cols = line.split(",")
+                boxes[int(float(cols[0]))].append([float(v) for v in cols[2:6]])
+    return {frame: np.array(items) for frame, items in boxes.items()}
+
+
+def _best_iou(box: tuple, others: np.ndarray | None) -> float:
+    """Highest IoU of one ``(x, y, w, h)`` box against any of ``others``."""
+    if others is None:
+        return 0.0
+    x, y, w, h = box
+    width = np.minimum(x + w, others[:, 0] + others[:, 2]) - np.maximum(x, others[:, 0])
+    height = np.minimum(y + h, others[:, 1] + others[:, 3]) - np.maximum(y, others[:, 1])
+    inter = np.clip(width, 0, None) * np.clip(height, 0, None)
+    union = w * h + others[:, 2] * others[:, 3] - inter
+    return float(np.max(inter / np.maximum(union, 1e-12)))
+
+
 def drop_invalid_rows(
     data_dir: Path,
     sizes: dict[str, tuple[float, float]] | None = None,
     tolerance: float = 0.5,
+    gt_files: dict[str, Path] | None = None,
 ) -> dict[str, int]:
     """Remove rows the scoring cannot match and return how many each sequence lost.
 
     CDC Document 04 counts an invalid box (non-finite, width or height not above zero, or outside
     the image: ``sizes`` maps a sequence to its ``(width, height)``, ``tolerance`` pixels of
-    overshoot are allowed) as a false positive, and every repeat of a track id within one frame
-    as an identity false positive. The rows are dropped from the files here and
-    :func:`apply_penalties` adds them back to the false-positive counts.
+    overshoot are allowed) as a false positive, and credits at most one of the boxes that share a
+    track id within one frame; the others are identity false positives. The one kept is the box
+    with the highest IoU against any ground-truth box of that frame (``gt_files`` maps a sequence
+    to its ``gt.txt``), or the first one if there is no ground truth. The rows are dropped from
+    the files here and :func:`apply_penalties` adds them back to the false-positive counts.
     """
     removed: dict[str, int] = {}
     for path in sorted(data_dir.glob("*.txt")):
-        kept, seen, dropped = [], set(), 0
+        rows, dropped = [], 0
+        size = (sizes or {}).get(path.stem)
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
@@ -149,10 +176,9 @@ def drop_invalid_rows(
             except (ValueError, IndexError):
                 dropped += 1
                 continue
-            if not all(np.isfinite([x, y, w, h])) or w <= 0 or h <= 0 or (frame, track_id) in seen:
+            if not all(np.isfinite([x, y, w, h])) or w <= 0 or h <= 0:
                 dropped += 1
                 continue
-            size = (sizes or {}).get(path.stem)
             if size and (
                 x < -tolerance
                 or y < -tolerance
@@ -161,9 +187,24 @@ def drop_invalid_rows(
             ):
                 dropped += 1
                 continue
-            seen.add((frame, track_id))
-            kept.append(line)
+            rows.append(((frame, track_id), (x, y, w, h), line))
+
+        groups: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for index, (key, _, _) in enumerate(rows):
+            groups[key].append(index)
+        repeats = {key: members for key, members in groups.items() if len(members) > 1}
+        truth = {}
+        if repeats and gt_files and path.stem in gt_files:
+            truth = _gt_boxes(gt_files[path.stem])
+        extra: set[int] = set()
+        for (frame, _), members in repeats.items():
+            # max() returns the first of equal values, so ties keep the earliest row
+            best = max(members, key=lambda i: _best_iou(rows[i][1], truth.get(frame)))
+            extra.update(i for i in members if i != best)
+        dropped += len(extra)
+
         if dropped:
+            kept = [line for index, (_, _, line) in enumerate(rows) if index not in extra]
             text = "\n".join(kept) + ("\n" if kept else "")
             path.write_text(text, encoding="utf-8")
             removed[path.stem] = dropped
@@ -328,7 +369,9 @@ def score(
         sizes = None
         if release_roots and bounds_tolerance is not None:
             sizes = {c.chunk_id: (c.frames[0].width, c.frames[0].height) for c in chunks}
-        penalties = drop_invalid_rows(data_dir, sizes, bounds_tolerance or 0.0)
+        gt_split = gt / f"{BENCHMARK}-{split}"
+        gt_files = {p.stem: gt_split / p.stem / "gt" / "gt.txt" for p in data_dir.glob("*.txt")}
+        penalties = drop_invalid_rows(data_dir, sizes, bounds_tolerance or 0.0, gt_files)
         if penalties:
             print(
                 f"note: dropped {sum(penalties.values())} invalid or duplicate-id track rows "

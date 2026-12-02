@@ -115,3 +115,21 @@ def test_repeated_track_id_in_a_frame_counts_as_identity_false_positive(tmp_path
     scores = score(tracks, "validate", release_roots=[release])
     assert scores["0101"]["IDFP"] == 1
     assert scores["0101"]["IDTP"] == clean["0101"]["IDTP"]
+
+
+def test_duplicate_track_id_keeps_the_box_that_matches_ground_truth(tmp_path):
+    from trackan.score.track import drop_invalid_rows
+
+    data = tmp_path / "data"
+    data.mkdir()
+    gt = tmp_path / "gt.txt"
+    gt.write_text("1,5,10,10,20,20,1,1,1\n", encoding="utf-8")
+    wrong, right = "1,3,100,100,20,20,1,-1,-1,-1", "1,3,10,10,20,20,1,-1,-1,-1"
+    (data / "a.txt").write_text(f"{wrong}\n{right}\n", encoding="utf-8")
+
+    assert drop_invalid_rows(data, gt_files={"a": gt}) == {"a": 1}
+    assert (data / "a.txt").read_text(encoding="utf-8") == f"{right}\n"
+
+    (data / "a.txt").write_text(f"{wrong}\n{right}\n", encoding="utf-8")
+    assert drop_invalid_rows(data) == {"a": 1}
+    assert (data / "a.txt").read_text(encoding="utf-8") == f"{wrong}\n"
