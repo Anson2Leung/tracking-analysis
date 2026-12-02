@@ -130,3 +130,17 @@ def test_truth_tracks_score_perfectly_even_with_missing_frames(tmp_path):
         truth_tracks([root], "validate", tmp_path / "tracks")
         scores = score(tmp_path / "tracks", "validate", [root])
     assert scores["COMBINED"]["IDF1"] == 1.0 and scores["COMBINED"]["IDSW"] == 0
+
+
+def test_clip_rows_keeps_boxes_inside_the_image():
+    from trackan.track.run_tracker import clip_rows
+
+    rows = [
+        (1, 1, 10.0, 10.0, 20.0, 20.0, 0.9),  # inside: unchanged
+        (1, 2, -5.0, 90.0, 20.0, 20.0, 0.8),  # sticks out left and bottom
+        (1, 3, 200.0, 10.0, 20.0, 20.0, 0.7),  # entirely outside: dropped
+    ]
+    assert clip_rows(rows, [(100, 160)]) == [
+        (1, 1, 10.0, 10.0, 20.0, 20.0, 0.9),
+        (1, 2, 0, 90.0, 15.0, 10.0, 0.8),
+    ]

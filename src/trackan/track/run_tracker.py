@@ -17,7 +17,8 @@ output scores directly against the same release) or ``--sequence NAME=IMAGE_DIR`
 ``package.module:factory`` (see
 ``trackan.track.trackers``); ``passthrough`` skips tracking and writes the identities already
 present in the det files, for tracks produced elsewhere. Output is one MOT track file per
-sequence, ready for ``python -m trackan.score.track``.
+sequence, ready for ``python -m trackan.score.track``. Tracker boxes are clipped to the image
+(``passthrough`` writes them unchanged).
 
     uv run python -m trackan.track.run_tracker --release-root data/shard_4 \\
       --detections runs/dets --tracker iou --out runs/tracks/iou
@@ -138,6 +139,25 @@ def image_inputs(
     return out
 
 
+def clip_rows(rows: Sequence[tuple], sizes: Sequence[tuple[int, int]]) -> list[tuple]:
+    """Clip (frame, id, left, top, width, height, conf) rows to their frame's image.
+
+    Motion-model trackers predict boxes that can reach past the image edge, which CDC Document 04
+    counts as invalid. ``sizes`` holds ``(height, width)`` for frames 1..N; a box left with no
+    area inside the image is dropped.
+    """
+    out = []
+    for frame, track_id, x, y, w, h, conf in rows:
+        height, width = sizes[frame - 1]
+        if x < 0 or y < 0 or x + w > width or y + h > height:
+            right, bottom = min(x + w, width), min(y + h, height)
+            x, y = max(x, 0), max(y, 0)
+            w, h = right - x, bottom - y
+        if w > 0 and h > 0:
+            out.append((frame, track_id, x, y, w, h, conf))
+    return out
+
+
 def track_inputs(
     sequences: Sequence[SequenceInput],
     out_dir: str | Path,
@@ -169,7 +189,7 @@ def track_inputs(
         height, width = seq.sizes[0]
         # Boxes are in original pixels, so the model size equals the image size.
         rows = track_sequence(seq.paths, predict, make_tracker(), (height, width))
-        written.append(write_tracker(out_dir / f"{seq.name}.txt", rows))
+        written.append(write_tracker(out_dir / f"{seq.name}.txt", clip_rows(rows, seq.sizes)))
     return written
 
 
