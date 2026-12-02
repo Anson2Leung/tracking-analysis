@@ -69,6 +69,8 @@ set -Eeuo pipefail
 #   CONF_FROM_DIR    a finished run folder: each detector's cut-off is frozen at the best_conf in
 #                    $CONF_FROM_DIR/<detector>/detection_score.json (needs --sweep-conf there),
 #                    instead of DET_CONF. Choose it on validation, then score other splits with it.
+#   SKIP_DETECTION_SCORE  1 = leave out the detection score in the score stage (tracker-only runs
+#                    on saved detections; the detection score does not depend on the tracker)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
 
 # A setting passed but empty usually means a variable was unset in the submitting shell (for
@@ -101,6 +103,7 @@ TRACKER_ARGS="${TRACKER_ARGS:-}"
 BOOTSTRAP="${BOOTSTRAP:-1000}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.999}"
 DETECT_ARGS="${DETECT_ARGS:-}"
+SKIP_DETECTION_SCORE="${SKIP_DETECTION_SCORE:-0}"
 DET_CONF="${DET_CONF:-0.5}"
 CONF_FROM_DIR="${CONF_FROM_DIR:-}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
@@ -353,7 +356,7 @@ fi
 if want score; then
   step "score: detection SD, then HOTA / MOTA / IDF1"
   for detector in $DETECTORS; do
-    if [[ -d "$OUT_DIR/$detector/dets" ]]; then
+    if [[ -d "$OUT_DIR/$detector/dets" && "$SKIP_DETECTION_SCORE" != 1 ]]; then
       echo "--- $detector: detection score (mean F1 over IoU thresholds)"
       conf_args=(--conf "$DET_CONF")
       if [[ -n "$CONF_FROM_DIR" ]]; then
