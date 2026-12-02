@@ -271,6 +271,8 @@ PY
 }
 
 # --- oracle --------------------------------------------------------------------------------
+# The oracle checks loading and scoring on the release's own boxes, so it never applies the
+# Document 04 bounds rule (--no-bounds-check).
 if want oracle; then
   step "oracle: the release's own identities as tracks -> score (the pipeline must be perfect)"
   "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$RELEASE_ROOT" --split "$SPLIT" \
@@ -278,7 +280,7 @@ if want oracle; then
     "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
     --tracks "$OUT_DIR/oracle/truth_tracks" --json "$OUT_DIR/oracle/scores/truth.json" \
-    --metrics full "${SEQ_ARGS[@]}"
+    --metrics full --no-bounds-check "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" - "$OUT_DIR/oracle/scores/truth.json" "$ORACLE_MIN_IDF1" <<'PY'
 import json
 import sys
@@ -296,7 +298,7 @@ PY
     --from-release --tracker iou --out "$OUT_DIR/oracle/tracks" --overwrite "${SEQ_ARGS[@]}"
   "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
     --tracks "$OUT_DIR/oracle/tracks" --json "$OUT_DIR/oracle/scores/iou.json" \
-    --metrics full "${SEQ_ARGS[@]}"
+    --metrics full --no-bounds-check "${SEQ_ARGS[@]}"
 fi
 
 # --- detect --------------------------------------------------------------------------------
@@ -370,7 +372,7 @@ if want score; then
       fi
       "$PYTHON_BIN" -m trackan.score.detect --release-root "$RELEASE_ROOT" --split "$SPLIT" \
         --detections "$OUT_DIR/$detector/dets" "${conf_args[@]}" --sweep-conf \
-        --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}" "${SCORE_ARGS[@]}"
+        --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}" ${SCORE_ARGS[@]+"${SCORE_ARGS[@]}"}
     fi
     [[ -d "$OUT_DIR/$detector/tracks" ]] \
       || die "no tracks in $OUT_DIR/$detector/tracks; run the track stage first"
@@ -379,7 +381,7 @@ if want score; then
       echo "--- $detector / $name"
       "$PYTHON_BIN" -m trackan.score.track --release-root "$RELEASE_ROOT" --split "$SPLIT" \
         --tracks "$tracks" --json "$OUT_DIR/$detector/scores/$name.json" \
-        --metrics full "${SEQ_ARGS[@]}" "${SCORE_ARGS[@]}"
+        --metrics full "${SEQ_ARGS[@]}" ${SCORE_ARGS[@]+"${SCORE_ARGS[@]}"}
     done
   done
   echo
