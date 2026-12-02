@@ -107,3 +107,10 @@ def test_plots_are_written(out_dir):
 def test_empty_folder_is_an_error(tmp_path):
     with pytest.raises(SystemExit, match="no <detector>"):
         report.main([str(tmp_path)])
+
+
+def test_pooled_idf1_leads_the_tracking_tables(out_dir):
+    text, _ = report.build_report(report.load_results(out_dir))
+    tracking = text.split("## Tracking")[1]
+    assert tracking.index("### Headline (pooled IDF1)") < tracking.index("### HOTA family")
+    assert "| IDF1 | IDSW |" in tracking.split("### HOTA family")[0]

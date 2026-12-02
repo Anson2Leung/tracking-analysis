@@ -123,6 +123,72 @@ def collect_tracks(tracks: Path, out_dir: Path) -> list[str]:
     return names
 
 
+def drop_invalid_rows(data_dir: Path) -> dict[str, int]:
+    """Remove rows the scoring cannot match and return how many each sequence lost.
+
+    CDC Document 04 counts an invalid box (non-finite, or width or height not above zero) as a
+    false positive, and every repeat of a track id within one frame as an identity false
+    positive. The rows are dropped from the files here and :func:`apply_penalties` adds them
+    back to the false-positive counts.
+    """
+    removed: dict[str, int] = {}
+    for path in sorted(data_dir.glob("*.txt")):
+        kept, seen, dropped = [], set(), 0
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            cols = line.split(",")
+            try:
+                frame, track_id = int(float(cols[0])), int(float(cols[1]))
+                x, y, w, h = (float(v) for v in cols[2:6])
+            except (ValueError, IndexError):
+                dropped += 1
+                continue
+            if not all(np.isfinite([x, y, w, h])) or w <= 0 or h <= 0 or (frame, track_id) in seen:
+                dropped += 1
+                continue
+            seen.add((frame, track_id))
+            kept.append(line)
+        if dropped:
+            text = "\n".join(kept) + ("\n" if kept else "")
+            path.write_text(text, encoding="utf-8")
+            removed[path.stem] = dropped
+    return removed
+
+
+def _ratio(numerator: float, denominator: float) -> float:
+    return numerator / denominator if denominator else 0.0
+
+
+def _add_false_positives(row: dict, extra: int) -> None:
+    """Add ``extra`` detections that match nothing to one score row, in place."""
+    row["Dets"] += extra
+    row["CLR_FP"] += extra
+    row["IDFP"] += extra
+    tp, fp, fn = row["CLR_TP"], row["CLR_FP"], row["CLR_FN"]
+    idtp, idfn, idfp = row["IDTP"], row["IDFN"], row["IDFP"]
+    row["CLR_Pr"] = _ratio(tp, tp + fp)
+    row["CLR_F1"] = _ratio(tp, tp + 0.5 * fn + 0.5 * fp)
+    row["MOTA"] = 1 - _ratio(fn + fp + row["IDSW"], row["GT_Dets"])
+    row["MODA"] = 1 - _ratio(fn + fp, row["GT_Dets"])
+    row["IDP"] = _ratio(idtp, idtp + idfp)
+    row["IDF1"] = _ratio(idtp, idtp + 0.5 * idfn + 0.5 * idfp)
+
+
+def apply_penalties(scores: dict, penalties: dict[str, int]) -> dict:
+    """Count dropped rows as false positives (see :func:`drop_invalid_rows`), in place.
+
+    MOTA, MODA, precision, IDP and IDF1 are recomputed from the adjusted counts; the combined
+    row gets the total. HOTA, MOTP and sMOTA are left as TrackEval computed them.
+    """
+    for name, extra in penalties.items():
+        if name in scores and extra:
+            _add_false_positives(scores[name], extra)
+    if COMBINED in scores and penalties:
+        _add_false_positives(scores[COMBINED], sum(n for k, n in penalties.items() if k in scores))
+    return scores
+
+
 def evaluate(gt_root: str | Path, trackers_root: str | Path, tracker: str, split: str) -> dict:
     """Run TrackEval and return ``{sequence: {metric: value}}`` plus a ``COMBINED`` entry.
 
@@ -240,8 +306,16 @@ def score(
         else:
             gt = Path(gt_root)
         trackers_root = tmp / "trackers"
-        collect_tracks(Path(tracks), trackers_root / f"{BENCHMARK}-{split}" / TRACKER / "data")
-        return evaluate(gt, trackers_root, TRACKER, split)
+        data_dir = trackers_root / f"{BENCHMARK}-{split}" / TRACKER / "data"
+        collect_tracks(Path(tracks), data_dir)
+        penalties = drop_invalid_rows(data_dir)
+        if penalties:
+            print(
+                f"note: dropped {sum(penalties.values())} invalid or duplicate-id track rows "
+                "and counted them as false positives",
+                file=sys.stderr,
+            )
+        return apply_penalties(evaluate(gt, trackers_root, TRACKER, split), penalties)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

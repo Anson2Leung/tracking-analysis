@@ -32,6 +32,9 @@ ORACLE = "oracle"
 # Lower is better for these; every other metric is higher-is-better.
 LOWER_IS_BETTER = frozenset({"IDSW", "Frag", "ML", "MLR", "CLR_FP", "CLR_FN", "IDFN", "IDFP"})
 TRACKING_GROUPS = {
+    # CDC Document 04 scores tracking with IDF1 at IoU 0.50 from counts pooled over all
+    # sequences (the COMBINED row), so it leads; HOTA stays for comparison with the literature.
+    "Headline (pooled IDF1)": ("IDF1", "IDSW", "HOTA", "AssA", "DetA", "MOTA"),
     "HOTA family": ("HOTA", "DetA", "AssA", "DetRe", "DetPr", "AssRe", "AssPr", "LocA"),
     "CLEAR (MOT accuracy)": (
         "MOTA", "MOTP", "MODA", "sMOTA", "CLR_Re", "CLR_Pr", "CLR_F1", "MT", "PT", "ML", "Frag",
@@ -135,7 +138,7 @@ def detection_section(results: dict) -> tuple[str, list[dict]]:
         ]
         shown = [
             f"{d['SD']:.4f}",
-            f"{d['conf']}",
+            f"{d['conf']}" + (" frozen" if d.get("conf_from") else ""),
             f"{sweep['best_SD']:.4f}" if sweep else "-",
             f"{sweep['best_conf']}" if sweep else "-",
             f"{fps:.1f}" if fps else "-",
@@ -250,7 +253,9 @@ def build_report(
             "**Bold** marks the best detector/tracker pair in each column "
             "(the oracle, which tracks ground-truth boxes, is a reference only).",
             "## Detection\n\nSD is the mean F1 over the IoU thresholds shown (`F1@<IoU>`) at "
-            "confidence cut-off `conf`; `best SD` is the best cut-off on a validation grid. "
+            "confidence cut-off `conf`; `best SD` is the best cut-off on a validation grid, "
+            "an upper bound because that cut-off is chosen on the data it is scored on "
+            "(a `conf` frozen from another split is marked `frozen`). "
             "FPS is detector speed on the evaluation machine.\n\n" + detection_md,
             "## Tracking\n\n" + tracking_md,
             *(["## Confidence intervals\n\n" + intervals] if intervals else []),

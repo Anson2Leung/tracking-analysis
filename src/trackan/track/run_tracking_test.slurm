@@ -64,13 +64,17 @@ set -Eeuo pipefail
 #   TORCH_FALLBACK_DIR / TORCH_FALLBACK_INDEX  where the fallback torch lives / installs from
 #   UV_BIN           uv used to install the fallback torch (default: uv on PATH, else ~/.local/bin/uv;
 #                    pip in PYTHON_BIN is used only when uv is missing)
+#   SCRATCH          your scratch directory (default /home/ansonl32/koa_scratch); `source ~/koa_env.sh`
 #   DET_CONF         confidence cut-off for the detection score SD (default 0.5)
+#   CONF_FROM_DIR    a finished run folder: each detector's cut-off is frozen at the best_conf in
+#                    $CONF_FROM_DIR/<detector>/detection_score.json (needs --sweep-conf there),
+#                    instead of DET_CONF. Choose it on validation, then score other splits with it.
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"
 
 # A setting passed but empty usually means a variable was unset in the submitting shell (for
 # example RELEASE_ROOT=$ROOT without `source ~/koa_env.sh`). The defaults below would hide that
 # and silently evaluate other data, so stop instead.
-for var in RELEASE_ROOT SPLIT PYTHON_BIN DETECTORS EXP_FILE CHECKPOINT RFDETR_CHECKPOINT YOLOX_REPO; do
+for var in SCRATCH CONF_FROM_DIR RELEASE_ROOT SPLIT PYTHON_BIN DETECTORS EXP_FILE CHECKPOINT RFDETR_CHECKPOINT YOLOX_REPO; do
   if [[ -n "${!var+set}" && -z "${!var}" ]]; then
     echo "ERROR: $var was passed but is empty; a variable was probably unset in the shell you" \
       "submitted from. Run 'source ~/koa_env.sh', check with 'echo \$SCRATCH \$ROOT', and resubmit." >&2
@@ -78,12 +82,12 @@ for var in RELEASE_ROOT SPLIT PYTHON_BIN DETECTORS EXP_FILE CHECKPOINT RFDETR_CH
   fi
 done
 
-SCRATCH="/home/ansonl32/koa_scratch"
+SCRATCH="${SCRATCH:-/home/ansonl32/koa_scratch}"
 OUT_DIR="${1:-$SCRATCH/runs/tracking-test-${SLURM_JOB_ID:-local}}"
 RELEASE_ROOT="${RELEASE_ROOT:-$SCRATCH/fishtrack23_clean/data/shard_4}"
 SPLIT="${SPLIT:-validate}"
 PYTHON_BIN="${PYTHON_BIN:-$SCRATCH/fishtrack23-env/bin/python}"
-YOLOX_REPO="${YOLOX_REPO:-/home/ansonl32/YOLOX}"
+YOLOX_REPO="${YOLOX_REPO:-$HOME/YOLOX}"
 EXP_FILE="${EXP_FILE:-$YOLOX_REPO/exps/example/custom/yolox_s-fishtrack23.py}"
 CHECKPOINT="${CHECKPOINT:-$SCRATCH/YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth}"
 RFDETR_CHECKPOINT="${RFDETR_CHECKPOINT:-$SCRATCH/RFDETR_outputs/rfdetr_small-fishtrack23/checkpoint_best_total.pth}"
@@ -98,6 +102,7 @@ BOOTSTRAP="${BOOTSTRAP:-1000}"
 ORACLE_MIN_IDF1="${ORACLE_MIN_IDF1:-0.999}"
 DETECT_ARGS="${DETECT_ARGS:-}"
 DET_CONF="${DET_CONF:-0.5}"
+CONF_FROM_DIR="${CONF_FROM_DIR:-}"
 TORCH_FALLBACK_DIR="${TORCH_FALLBACK_DIR:-$SCRATCH/torch-cu126}"
 TORCH_FALLBACK_INDEX="${TORCH_FALLBACK_INDEX:-https://download.pytorch.org/whl/cu126}"
 UV_BIN="${UV_BIN:-$(command -v uv 2>/dev/null || echo "$HOME/.local/bin/uv")}"
@@ -350,8 +355,13 @@ if want score; then
   for detector in $DETECTORS; do
     if [[ -d "$OUT_DIR/$detector/dets" ]]; then
       echo "--- $detector: detection score (mean F1 over IoU thresholds)"
+      conf_args=(--conf "$DET_CONF")
+      if [[ -n "$CONF_FROM_DIR" ]]; then
+        [[ -f "$CONF_FROM_DIR/$detector/detection_score.json" ]]           || die "no $CONF_FROM_DIR/$detector/detection_score.json to take the cut-off from"
+        conf_args=(--conf-from "$CONF_FROM_DIR/$detector/detection_score.json")
+      fi
       "$PYTHON_BIN" -m trackan.score.detect --release-root "$RELEASE_ROOT" --split "$SPLIT" \
-        --detections "$OUT_DIR/$detector/dets" --conf "$DET_CONF" --sweep-conf \
+        --detections "$OUT_DIR/$detector/dets" "${conf_args[@]}" --sweep-conf \
         --json "$OUT_DIR/$detector/detection_score.json" "${SEQ_ARGS[@]}"
     fi
     [[ -d "$OUT_DIR/$detector/tracks" ]] \
@@ -386,6 +396,7 @@ if want report; then
   done
   want detect || run_info+=" (detect stage not run: detections came from an earlier job)"
   run_info+="; trackers: $TRACKERS"
+  [[ -n "$CONF_FROM_DIR" ]] && run_info+="; detection cut-off frozen from $CONF_FROM_DIR"
   for tracker in $TRACKERS; do
     tracker_var="TRACKER_ARGS_${tracker//[^A-Za-z0-9]/_}"
     [[ -n "${!tracker_var:-}" ]] && run_info+="; $tracker args: ${!tracker_var}"

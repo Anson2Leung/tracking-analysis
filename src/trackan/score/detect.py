@@ -237,12 +237,25 @@ def format_table(result: dict) -> str:
     return "\n".join(lines)
 
 
+def frozen_conf(path: Path) -> float:
+    """The cut-off a detection JSON chose: its swept ``best_conf``, else the ``conf`` it used."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return float(data["sweep"]["best_conf"] if "sweep" in data else data["conf"])
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--release-root", nargs="+", required=True)
     parser.add_argument("--split", default="validate", choices=SPLITS)
     parser.add_argument("--detections", required=True, type=Path, help="DIR of <chunk>.txt files")
     parser.add_argument("--conf", type=float, default=0.5, help="confidence cut-off (default 0.5)")
+    parser.add_argument(
+        "--conf-from",
+        type=Path,
+        metavar="JSON",
+        help="take the cut-off from another run's detection JSON (its sweep's best_conf, "
+        "else its conf) instead of --conf: freezes the cut-off chosen on one split",
+    )
     parser.add_argument(
         "--thresholds",
         type=float,
@@ -257,6 +270,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     add_missing_annotations_argument(parser)
     parser.add_argument("--json", type=Path, help="also write the result to this JSON file")
     args = parser.parse_args(argv)
+    if args.conf_from:
+        try:
+            args.conf = frozen_conf(args.conf_from)
+        except (OSError, ValueError, KeyError) as exc:
+            sys.exit(f"error: --conf-from {args.conf_from}: {exc}")
     try:
         sequences = load_sequences(
             args.release_root,
@@ -276,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     }
     total = sum(by_sequence.values())
     result = result_from_counts(total[0], args.thresholds, args.conf)
+    if args.conf_from:
+        result["conf_from"] = str(args.conf_from)
     # TP/FP/FN per chunk and IoU threshold, so confidence intervals can be bootstrapped later
     result["per_sequence"] = {
         name: {f"{tau:.2f}": counts[0, ti].tolist() for ti, tau in enumerate(args.thresholds)}

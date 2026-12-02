@@ -162,3 +162,23 @@ def test_matching_maximizes_matches_before_total_iou():
 def test_optimal_matches_handles_empty_and_below_threshold():
     assert detect.optimal_matches(np.zeros((0, 3)), 0.5) == 0
     assert detect.optimal_matches(np.array([[0.4]]), 0.5) == 0
+
+
+def test_conf_from_freezes_the_cutoff_of_another_run(tmp_path):
+    release = make_release(tmp_path / "release")
+    dets = tmp_path / "dets"
+    for chunk in load_release(release, check=False):
+        rows = [(f.number, b.x, b.y, b.w, b.h, 0.7) for f in chunk.frames for b in f.boxes]
+        write_detections(dets / f"{chunk.chunk_id}.txt", rows)
+    source = tmp_path / "source.json"
+    source.write_text(json.dumps({"conf": 0.5, "sweep": {"best_conf": 0.9}}))
+    out = tmp_path / "out.json"
+    args = ["--release-root", str(release), "--detections", str(dets), "--json", str(out)]
+    detect.main([*args, "--conf-from", str(source)])
+    saved = json.loads(out.read_text())
+    assert saved["conf"] == 0.9  # frozen at the other run's best cut-off, above every score
+    assert saved["SD"] == 0.0
+    assert saved["conf_from"] == str(source)
+    assert detect.frozen_conf(source) == 0.9
+    source.write_text(json.dumps({"conf": 0.4}))
+    assert detect.frozen_conf(source) == 0.4
