@@ -515,6 +515,14 @@ If it needs pixels, set `needs_frames = True`. It is then called as
 3. Run it with `TRACKERS="iou your.module:factory"` on saved detections, so both rows use the same
    boxes and scoring. For a module outside this repository, add its folder to `PYTHONPATH`.
 
+**Use the same confidence cut-off for every tracker.** `iou` and the template keep every detection
+unless told otherwise (`min_score=0`), and your own tracker does whatever it is written to do. The
+recorded baselines use 0.3. In the SLURM script, set it per tracker, replacing every character
+that is not a letter or digit in the spec with `_`:
+
+    TRACKERS="iou your.module:factory"     TRACKER_ARGS_iou="--tracker-param min_score=0.3"     TRACKER_ARGS_your_module_factory="--tracker-param min_score=0.3" 
+On comp-validate with RF-DETR, leaving it out drops `iou` from IDF1 60.7 to 24.5.
+
 A model that detects and tracks together does not fit this interface. Have it write one MOT track
 file per chunk, `<chunk id>.txt` with rows `frame,id,left,top,width,height,conf,-1,-1,-1`, and
 score the folder with `python -m trackan.score.track --release-root ROOT --tracks DIR`. Keep

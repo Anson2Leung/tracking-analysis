@@ -1,7 +1,9 @@
 """A starting point for your own tracker: copy this file and change it.
 
 It receives every frame, cuts out the detected fish and otherwise behaves exactly like the
-built-in IoU tracker, so its scores must equal the ``iou`` row until you change it.
+built-in IoU tracker, so its scores must equal the ``iou`` row until you change it. Like ``iou``
+it keeps every detection by default: compare with the same cut-off for both
+(``--tracker-param min_score=0.3`` matches the recorded baselines).
 
     python -m trackan.track.run_tracker --release-root ROOT --detections DETS \\
       --tracker trackan.track.template_tracker:factory --out OUT
