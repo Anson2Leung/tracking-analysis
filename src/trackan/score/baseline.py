@@ -63,6 +63,66 @@ def recordings(release_roots: Sequence[str], split: str) -> dict[str, str]:
     return {c.chunk_id: c.recording_id for c in chunks}
 
 
+def halves(recordings: dict[str, str]) -> dict[str, list[str]]:
+    """Split chunk ids into ``holdout`` and ``tune``, keeping each recording in one half.
+
+    Recordings are ordered by a hash of their id and dealt out alternately, so the assignment is
+    the same everywhere and is made without looking at any score.
+    """
+    ordered = sorted(set(recordings.values()), key=lambda r: hashlib.sha256(r.encode()).digest())
+    tune = set(ordered[0::2])
+    return {
+        "holdout": sorted(c for c, r in recordings.items() if r not in tune),
+        "tune": sorted(c for c, r in recordings.items() if r in tune),
+    }
+
+
+def subset(scores: dict, chunks: Sequence[str]) -> dict:
+    """Part of a ``score()`` result with its own combined counts and pooled IDF1.
+
+    Pooled HOTA and MOTA cannot be rebuilt from the per-chunk values, so they are ``None``.
+    """
+    part = {c: scores[c] for c in chunks if c in scores}
+    total = {k: sum(v[k] for v in part.values()) for k in ("IDTP", "IDFN", "IDFP", "IDSW")}
+    denominator = 2 * total["IDTP"] + total["IDFN"] + total["IDFP"]
+    total["IDF1"] = 2 * total["IDTP"] / denominator if denominator else 0.0
+    total["HOTA"] = total["MOTA"] = None
+    return {**part, COMBINED: total}
+
+
+def _half_table(manifest: dict, folder: Path) -> list[str]:
+    """Pooled IDF1 of the tune and holdout halves; counts only, no recording ids."""
+    parts = halves(manifest["recordings"])
+    rows, sizes = [], {}
+    for detector in sorted(manifest["checksums"]):
+        for label in manifest["trackers"]:
+            result = folder / detector / f"{label}.json"
+            if not result.is_file():
+                continue
+            scores = json.loads(result.read_text(encoding="utf-8"))
+            cells = []
+            for half in ("tune", "holdout"):
+                part = subset(scores, parts[half])
+                cells.append(f"{part[COMBINED]['IDF1'] * 100:.2f}")
+                scored = [c for c in part if c != COMBINED]
+                sizes[half] = (
+                    f"{len({manifest['recordings'][c] for c in scored})} recordings, "
+                    f"{len(scored)} chunks, {sum(part[c].get('GT_Dets', 0) for c in scored)} boxes"
+                )
+            rows.append(f"| {detector} / {label} | {' | '.join(cells)} |")
+    if not rows:
+        return []
+    described = "; ".join(f"{half}: {text}" for half, text in sizes.items())
+    return [
+        "",
+        f"Halves by recording ({described}).",
+        "",
+        "| detector / tracker | tune IDF1 | holdout IDF1 |",
+        "|---|---|---|",
+        *rows,
+    ]
+
+
 def write_json(path: Path, value) -> None:
     """Write through a temporary file, so a stopped job leaves no half-written result."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,7 +215,7 @@ def freeze(
     return out
 
 
-def summary_table(base: Path) -> str:
+def summary_table(base: Path, config: dict | None = None) -> str:
     """Markdown summary of every frozen split: combined scores only, nothing per chunk."""
     manifests = sorted(base.glob("*/manifest.json"))
     if not manifests:
@@ -193,6 +253,9 @@ def summary_table(base: Path) -> str:
                     f"| {detector} / {label} | {c['IDF1'] * 100:.2f} | {c['HOTA'] * 100:.2f} | "
                     f"{c['MOTA'] * 100:.2f} | {c['IDSW']} |"
                 )
+        split = (config or {}).get("splits", {}).get(manifest["name"], {})
+        if split.get("role") == "holdout":
+            lines += _half_table(manifest, folder)
         digests = ", ".join(f"{d} `{h[:12]}`" for d, h in manifest["checksums"].items())
         lines += ["", f"Detection checksums: {digests}"]
     return "\n".join(lines) + "\n"
@@ -210,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     one.add_argument("--no-detection-score", action="store_true")
     two = commands.add_parser("table", help="write the Markdown summary")
     two.add_argument("--base", required=True, type=Path)
+    two.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     two.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -224,7 +288,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             print(f"Done. Frozen split is in {out}")
         else:
-            args.out.write_text(summary_table(args.base), encoding="utf-8")
+            args.out.write_text(
+                summary_table(args.base, load_config(args.config)), encoding="utf-8"
+            )
             print(f"wrote {args.out}")
     except (ValueError, OSError, RuntimeError) as exc:
         sys.exit(f"error: {exc}")

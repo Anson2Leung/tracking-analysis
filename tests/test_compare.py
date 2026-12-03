@@ -80,6 +80,38 @@ def test_other_detections_are_refused(frozen):
         compare.main([*common, "--tracker", "iou", "--out", str(tmp_path / "x")])
 
 
+def test_halves_keep_recordings_whole_and_ignore_chunk_order():
+    recordings = {f"{n:03d}": f"rec{n % 35}" for n in range(140)}
+    parts = baseline.halves(recordings)
+    held = {recordings[c] for c in parts["holdout"]}
+    tuned = {recordings[c] for c in parts["tune"]}
+    assert (len(held), len(tuned)) == (17, 18) and not held & tuned
+    assert sorted(parts["holdout"] + parts["tune"]) == sorted(recordings)
+    assert baseline.halves(dict(reversed(list(recordings.items())))) == parts
+
+
+def test_holdout_split_is_reported_in_two_halves(frozen):
+    tmp_path, _, _, common = frozen
+    config = tmp_path / "config.json"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('"tune"', '"holdout"'), encoding="utf-8"
+    )
+    out = tmp_path / "halves"
+    compare.main([*common, "--tracker", "iou", "--out", str(out)])
+    result = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+    assert list(result) == ["det, holdout", "det, tune"]
+    assert result["det, tune"]["iou"]["verdict"] == "development only"
+    assert result["det, holdout"]["iou"]["IDF1_diff"] == 0
+    assert result["det, holdout"]["iou"]["HOTA_diff"] is None
+    assert sum(result[key]["iou"]["chunks"] for key in result) == 2
+    table = tmp_path / "BASELINE.md"
+    baseline.main(["table", "--config", str(config), "--base", str(tmp_path / "base"),
+                   "--out", str(table)])  # fmt: skip
+    text = table.read_text(encoding="utf-8")
+    assert "| detector / tracker | tune IDF1 | holdout IDF1 |" in text
+    assert "0101" not in text
+
+
 def _scores(per_chunk):
     scores = {}
     for name, (tp, fn, fp) in per_chunk.items():

@@ -8,6 +8,9 @@ The detections must match the baseline's checksum. By default the new tracker on
 with confidence at or above the baseline cut-off (0.3); ``--no-score-filter`` hands it everything,
 for trackers that use low-score boxes themselves. Differences in pooled IDF1 get a 95% interval
 from resampling whole recordings, both trackers on the same resample.
+
+A split with the role ``holdout`` is reported in two halves by recording: tune your tracker on
+``tune``; only ``holdout`` gives a verdict.
 """
 
 from __future__ import annotations
@@ -93,7 +96,8 @@ def compare_scores(
     for metric in ("HOTA", "MOTA"):
         delta = np.array([new[c][metric] - old[c][metric] for c in chunks])
         sums = per_group(delta[:, None])[:, 0]
-        result[f"{metric}_diff"] = new[COMBINED][metric] - old[COMBINED][metric]
+        pooled = new[COMBINED][metric], old[COMBINED][metric]
+        result[f"{metric}_diff"] = None if None in pooled else pooled[0] - pooled[1]
         result[f"{metric}_chunk_mean_diff"] = float(delta.mean())
         result[f"{metric}_chunk_interval"] = interval(sums[draws].sum(1) / sizes[draws].sum(1))
     per_chunk = {c: new[c]["IDF1"] - old[c]["IDF1"] for c in chunks}
@@ -115,8 +119,8 @@ def compare_scores(
     return result
 
 
-def _points(value: float) -> str:
-    return f"{value * 100:+.2f}"
+def _points(value: float | None) -> str:
+    return "-" if value is None else f"{value * 100:+.2f}"
 
 
 def report(name: str, role: str, tracker: str, filtered: str, results: dict) -> str:
@@ -130,6 +134,12 @@ def report(name: str, role: str, tracker: str, filtered: str, results: dict) -> 
     ]
     if role == "tune":
         lines += ["", "**This is the tuning split.** A gain seen only here is unproven."]
+    if role == "holdout":
+        lines += [
+            "",
+            "Tune on the `tune` half. Only `holdout` gives a verdict, and each further change made "
+            "after reading it weakens that verdict.",
+        ]
     for detector, comparisons in results.items():
         first = next(iter(comparisons.values()))
         lines += [
@@ -188,17 +198,32 @@ def compare(args: argparse.Namespace) -> str:
             args.out / detector / "tracks",
         )
         baseline.write_json(args.out / detector / "scores.json", new)
-        results[detector] = {}
+        if role == "holdout":
+            parts = baseline.halves(manifest["recordings"])
+        else:
+            parts = {None: None}
         for label in manifest["trackers"]:
             path = folder / detector / f"{label}.json"
             if not path.is_file():
                 raise ValueError(f"the baseline is incomplete: no {path}")
             old = json.loads(path.read_text(encoding="utf-8"))
-            results[detector][label] = compare_scores(new, old, manifest["recordings"])
+            for half, chunks in parts.items():
+                if half is None:
+                    key, pair = detector, (new, old)
+                else:
+                    key = f"{detector}, {half}"
+                    pair = baseline.subset(new, chunks), baseline.subset(old, chunks)
+                result = compare_scores(*pair, manifest["recordings"])
+                if half == "tune":
+                    result["verdict"] = "development only"
+                if half == "holdout":
+                    result["largest_losses"] = []  # chunk names would invite tuning on them
+                results.setdefault(key, {})[label] = result
     if not results:
         raise ValueError(f"no such detector; the baseline has {', '.join(manifest['checksums'])}")
     filtered = "all boxes" if cut is None else f"confidence at least {cut}"
     name = f"{args.tracker} {' '.join(args.tracker_param)}".strip()
+    results = dict(sorted(results.items(), key=lambda item: item[0].endswith(", tune")))
     text = report(args.name, role, name, filtered, results)
     text += f"\nBaseline commit `{manifest['commit']}`; new run commit `{baseline.commit()}`.\n"
     baseline.write_json(args.out / "comparison.json", results)

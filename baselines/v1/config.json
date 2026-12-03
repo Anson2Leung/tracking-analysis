@@ -14,7 +14,7 @@
  },
  "splits": {
   "comp-validate": {"split": "validate", "role": "report"},
-  "comp-extra": {"split": "extra", "role": "judge"},
-  "ft23-validate": {"split": "validate", "role": "tune"}
+  "comp-extra": {"split": "extra", "role": "check"},
+  "ft23-validate": {"split": "validate", "role": "holdout"}
  }
 }

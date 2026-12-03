@@ -543,8 +543,13 @@ Then test a tracker against it, on the same detections and scoring:
 
 Your tracker gets only boxes with confidence 0.3 or more unless you pass `--no-score-filter`.
 `comparison.md` gives the pooled IDF1 difference to each baseline with a 95% interval from
-resampling recordings, and a verdict (none with fewer than 10 recordings). Tune on
-`ft23-validate` and judge on `comp-extra`.
+resampling recordings, and a verdict (none with fewer than 10 recordings).
+
+`ft23-validate` is split by recording into a `tune` and a `holdout` half (fixed by a hash of the
+recording id). Tune on `tune`, and read `holdout` sparingly: only it gives a verdict. Do not train
+a tracker on the holdout recordings. `comp-extra` has too few recordings for a verdict; use it to
+see whether a gain also shows on competition footage. The baseline's own settings were chosen
+using all of FishTrack23.
 
 #### Re-ID
 
