@@ -1,0 +1,20 @@
+{
+ "version": "v1",
+ "score_cut": 0.3,
+ "detectors": ["rfdetr", "yolox"],
+ "trackers": {
+  "iou": {"spec": "iou", "args": ["--min-score", "0.3"]},
+  "boxmot_bytetrack": {"spec": "boxmot:bytetrack", "args": ["--tracker-param", "track_thresh=0.3"]},
+  "boxmot_ocsort": {"spec": "boxmot:ocsort", "args": ["--tracker-param", "det_thresh=0.3"]},
+  "boxmot_botsort": {
+   "spec": "boxmot:botsort",
+   "args": ["--tracker-param", "track_high_thresh=0.3", "--tracker-param", "track_low_thresh=0.1",
+            "--tracker-param", "new_track_thresh=0.3"]
+  }
+ },
+ "splits": {
+  "comp-validate": {"split": "validate", "role": "report"},
+  "comp-extra": {"split": "extra", "role": "judge"},
+  "ft23-validate": {"split": "validate", "role": "tune"}
+ }
+}

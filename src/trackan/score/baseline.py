@@ -1,0 +1,234 @@
+"""Freeze the baseline: run every baseline tracker on saved detections and keep the scores.
+
+``freeze`` writes one split into ``BASE/<name>/``: per-chunk and combined scores for each
+detector and tracker, the detection score, and a manifest (checksums of the detections, commit).
+Finished files are skipped, so an interrupted run can simply be started again. ``table`` turns
+all frozen splits into one Markdown summary. The settings are in ``baselines/v1/config.json``.
+
+    python -m trackan.score.baseline freeze --name comp-extra --release-root ROOT \\
+      --dets-run RUNS/comp-extra-e10 --base RUNS/baseline-v1
+    python -m trackan.score.baseline table --base RUNS/baseline-v1 --out BASELINE.md
+
+``--dets-run`` is a finished run folder holding ``<detector>/dets``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from trackan.data.release import load_release
+from trackan.score import detect
+from trackan.score.track import COMBINED, score
+from trackan.track import run_tracker
+
+DEFAULT_CONFIG = Path("baselines/v1/config.json")
+
+
+def load_config(path: Path) -> dict:
+    """The baseline settings: detectors, trackers with their arguments, splits."""
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    missing = {"version", "score_cut", "detectors", "trackers", "splits"} - set(config)
+    if missing:
+        raise ValueError(f"{path}: missing {sorted(missing)}")
+    return config
+
+
+def checksum(dets_dir: Path) -> str:
+    """One digest over every det file's name and text (line endings do not matter)."""
+    files = sorted(dets_dir.glob("*.txt"))
+    if not files:
+        raise ValueError(f"no det files in {dets_dir}")
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.name.encode() + b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
+
+
+def recordings(release_roots: Sequence[str], split: str) -> dict[str, str]:
+    """``{chunk id: recording id}`` of a split."""
+    chunks = load_release(
+        list(release_roots),
+        split=split,
+        check=False,
+        missing_annotations="skip",
+        missing_images="skip",
+    )
+    return {c.chunk_id: c.recording_id for c in chunks}
+
+
+def write_json(path: Path, value) -> None:
+    """Write through a temporary file, so a stopped job leaves no half-written result."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def commit() -> str:
+    """The code's git commit, with ``+changes`` if the working tree differs from it."""
+    here = Path(__file__).parent
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=here, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        dirty = git("status", "--porcelain", "--untracked-files=no")
+        return git("rev-parse", "--short", "HEAD") + ("+changes" if dirty else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def track_and_score(
+    release_roots: Sequence[str], split: str, dets: Path, spec: str, args: list[str], tracks: Path
+) -> dict:
+    """Run one tracker over saved detections and score its tracks."""
+    run_tracker.main(
+        ["--release-root", *release_roots, "--split", split, "--detections", str(dets),
+         "--tracker", spec, "--out", str(tracks), "--overwrite", *args]
+    )  # fmt: skip
+    return score(tracks, split, release_roots=list(release_roots))
+
+
+def freeze(
+    config: dict,
+    name: str,
+    release_roots: Sequence[str],
+    dets_run: Path,
+    base: Path,
+    detection: bool = True,
+) -> Path:
+    """Score every baseline tracker of one split into ``base/name``."""
+    if name not in config["splits"]:
+        raise ValueError(f"unknown split name {name!r}; use {', '.join(config['splits'])}")
+    split = config["splits"][name]["split"]
+    out = base / name
+    detectors = {d: dets_run / d / "dets" for d in config["detectors"]}
+    manifest = {
+        "name": name,
+        "split": split,
+        "commit": commit(),
+        "version": config["version"],
+        "trackers": config["trackers"],
+        "dets_run": str(dets_run),
+        "checksums": {d: checksum(folder) for d, folder in detectors.items()},
+        "recordings": recordings(release_roots, split),
+    }
+    old_path = out / "manifest.json"
+    if old_path.is_file():
+        old = json.loads(old_path.read_text(encoding="utf-8"))
+        for key in ("checksums", "trackers", "commit"):
+            if old[key] != manifest[key]:
+                raise ValueError(f"{out} was started with different {key}; use a new --base")
+    write_json(old_path, manifest)
+    for detector, dets in detectors.items():
+        for label, tracker in config["trackers"].items():
+            target = out / detector / f"{label}.json"
+            if target.is_file():
+                print(f"{target} exists, skipping", flush=True)
+                continue
+            print(f"=== {name}: {detector} / {label}", flush=True)
+            scores = track_and_score(
+                release_roots,
+                split,
+                dets,
+                tracker["spec"],
+                tracker["args"],
+                out / detector / "tracks" / label,
+            )
+            write_json(target, scores)
+        target = out / detector / "detection_score.json"
+        if detection and not target.is_file():
+            print(f"=== {name}: {detector} detection score", flush=True)
+            detect.main(
+                ["--release-root", *release_roots, "--split", split, "--detections", str(dets),
+                 "--sweep-conf", "--json", str(target)]
+            )  # fmt: skip
+    return out
+
+
+def summary_table(base: Path) -> str:
+    """Markdown summary of every frozen split: combined scores only, nothing per chunk."""
+    manifests = sorted(base.glob("*/manifest.json"))
+    if not manifests:
+        raise ValueError(f"{base}: no frozen splits")
+    lines = [
+        "# Frozen baseline",
+        "",
+        "Percent values except ID switches. Pooled over all chunks (CDC Document 04 scoring).",
+    ]
+    for path in manifests:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        folder = path.parent
+        lines += [
+            "",
+            f"## {manifest['name']}",
+            "",
+            f"Commit `{manifest['commit']}`, baseline {manifest['version']}.",
+            "",
+        ]
+        detection = []
+        for found in sorted(folder.glob("*/detection_score.json")):
+            d = json.loads(found.read_text(encoding="utf-8"))
+            detection.append(f"| {found.parent.name} | {d['SD']:.4f} |")
+        if detection:
+            lines += ["| detector | SD at conf 0.5 |", "|---|---|", *detection, ""]
+        lines += ["| detector / tracker | IDF1 | HOTA | MOTA | IDSW |", "|---|---|---|---|---|"]
+        for detector in sorted(manifest["checksums"]):
+            for label in manifest["trackers"]:
+                result = folder / detector / f"{label}.json"
+                if not result.is_file():
+                    lines.append(f"| {detector} / {label} | missing | | | |")
+                    continue
+                c = json.loads(result.read_text(encoding="utf-8"))[COMBINED]
+                lines.append(
+                    f"| {detector} / {label} | {c['IDF1'] * 100:.2f} | {c['HOTA'] * 100:.2f} | "
+                    f"{c['MOTA'] * 100:.2f} | {c['IDSW']} |"
+                )
+        digests = ", ".join(f"{d} `{h[:12]}`" for d, h in manifest["checksums"].items())
+        lines += ["", f"Detection checksums: {digests}"]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("freeze", help="score the baseline trackers on one split")
+    one.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    one.add_argument("--name", required=True, help="split name in the config")
+    one.add_argument("--release-root", nargs="+", required=True)
+    one.add_argument("--dets-run", required=True, type=Path, help="folder with <detector>/dets")
+    one.add_argument("--base", required=True, type=Path, help="baseline output folder")
+    one.add_argument("--no-detection-score", action="store_true")
+    two = commands.add_parser("table", help="write the Markdown summary")
+    two.add_argument("--base", required=True, type=Path)
+    two.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "freeze":
+            out = freeze(
+                load_config(args.config),
+                args.name,
+                args.release_root,
+                args.dets_run,
+                args.base,
+                not args.no_detection_score,
+            )
+            print(f"Done. Frozen split is in {out}")
+        else:
+            args.out.write_text(summary_table(args.base), encoding="utf-8")
+            print(f"wrote {args.out}")
+    except (ValueError, OSError, RuntimeError) as exc:
+        sys.exit(f"error: {exc}")
+
+
+if __name__ == "__main__":
+    main()

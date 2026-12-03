@@ -528,6 +528,24 @@ file per chunk, `<chunk id>.txt` with rows `frame,id,left,top,width,height,conf,
 score the folder with `python -m trackan.score.track --release-root ROOT --tracks DIR`. Keep
 boxes inside the image: a box outside it counts as a false positive.
 
+#### Compare with the frozen baseline
+
+`baselines/v1/config.json` fixes the baseline: splits, detectors, trackers and their arguments.
+Freeze each split once, from the detections of a finished run (finished files are skipped, so a
+stopped job can be restarted):
+
+    python -m trackan.score.baseline freeze --name comp-extra --release-root $ROOT       --dets-run $SCRATCH/runs/comp-extra-e10 --base $SCRATCH/runs/baseline-v1
+    python -m trackan.score.baseline table --base $SCRATCH/runs/baseline-v1 --out BASELINE.md
+
+Then test a tracker against it, on the same detections and scoring:
+
+    python -m trackan.score.compare --base $SCRATCH/runs/baseline-v1 --name comp-extra       --release-root $ROOT --dets-run $SCRATCH/runs/comp-extra-e10       --tracker my.module:factory --out $SCRATCH/runs/compare/mine-extra
+
+Your tracker gets only boxes with confidence 0.3 or more unless you pass `--no-score-filter`.
+`comparison.md` gives the pooled IDF1 difference to each baseline with a 95% interval from
+resampling recordings, and a verdict (none with fewer than 10 recordings). Tune on
+`ft23-validate` and judge on `comp-extra`.
+
 #### Re-ID
 
 No appearance (re-ID) tracker is included yet. Fine-tuning a re-ID model on fish would need
