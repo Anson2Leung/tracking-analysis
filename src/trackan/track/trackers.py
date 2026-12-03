@@ -7,6 +7,11 @@ is the real ``[height, width]`` and ``model_hw`` is the size the boxes are expre
 (equal to ``image_hw`` when boxes are in original pixels). This is the surface
 ByteTrack's ``BYTETracker`` already exposes, so it plugs in unchanged.
 
+A tracker that needs pixels sets ``needs_frames = True`` and is then called as
+``update(detections, image_hw, model_hw, image=frame)``, where ``frame`` is the real image as an
+``(H, W, 3)`` uint8 array in **BGR** order (what OpenCV, boxmot and ByteTrack use). Frames are
+read from disk only for trackers that ask. See ``trackan.track.template_tracker``.
+
 Select a tracker by name (``bytetrack``, ``iou``, ``boxmot:<name>`` such as
 ``boxmot:ocsort``) or ``package.module:factory`` for your own. A factory is called as
 ``factory(fps=<int>, **params)`` and returns a *fresh* tracker, because every sequence needs
@@ -46,6 +51,33 @@ def load_bytetrack():
         ) from exc
 
 
+def load_frame(path: Path) -> np.ndarray:
+    """Read an image as an ``(H, W, 3)`` uint8 array in BGR order."""
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            rgb = np.asarray(image.convert("RGB"))
+    except OSError as exc:
+        raise ValueError(f"cannot read frame {path}: {exc}") from exc
+    return rgb[:, :, ::-1].copy()  # a contiguous copy, which OpenCV requires
+
+
+def crops(image: np.ndarray, boxes) -> list[np.ndarray]:
+    """The pixels of each ``x1, y1, x2, y2`` box, clipped to the image.
+
+    Boxes are in original image pixels: if ``model_hw`` differs from ``image_hw``, divide the
+    detections by the model scale first. A box with no area inside the image gives an empty array.
+    """
+    height, width = image.shape[:2]
+    out = []
+    for x1, y1, x2, y2 in np.asarray(boxes, dtype=float).reshape((-1, 4)):
+        left, right = np.clip([np.floor(x1), np.ceil(x2)], 0, width).astype(int)
+        top, bottom = np.clip([np.floor(y1), np.ceil(y2)], 0, height).astype(int)
+        out.append(image[top : max(bottom, top), left : max(right, left)])
+    return out
+
+
 def track_sequence(
     paths: Sequence[Path],
     predictor: Callable[[Path], tuple[object | None, dict]],
@@ -63,7 +95,16 @@ def track_sequence(
             import numpy as np
 
             detections = np.empty((0, 5), dtype=float)
-        targets = tracker.update(detections, [info["height"], info["width"]], image_size)
+        extra = {}
+        if getattr(tracker, "needs_frames", False):
+            image = load_frame(path)
+            if image.shape[:2] != (info["height"], info["width"]):
+                raise ValueError(
+                    f"{path}: image is {image.shape[1]}x{image.shape[0]}, expected "
+                    f"{info['width']}x{info['height']}"
+                )
+            extra["image"] = image
+        targets = tracker.update(detections, [info["height"], info["width"]], image_size, **extra)
         for target in targets:
             x, y, width, height = map(float, target.tlwh)
             if target.track_id >= 0 and width > 0 and height > 0:

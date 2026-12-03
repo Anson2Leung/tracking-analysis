@@ -496,9 +496,33 @@ names for `boxmot:` trackers). In the SLURM script use `TRACKER_ARGS` for all tr
     TRACKER_ARGS_boxmot_ocsort="--tracker-param max_age=60 --tracker-param min_hits=1" \
     sbatch src/trackan/track/run_tracking_test.slurm $SCRATCH/runs/compare
 
-`boxmot:` trackers run motion-only: they never see the frame pixels (a blank image of the
-right size is passed), and BoT-SORT's camera-motion compensation and re-ID are switched off.
-Appearance (re-ID) trackers are future work. Fine-tuning a re-ID model on fish would need
+By default `boxmot:` trackers run motion-only: they get a blank image of the right size, and
+BoT-SORT's camera-motion compensation and re-ID are off. `--tracker-param use_cmc=true` hands it
+the real frames.
+
+#### Your own tracker
+
+A tracker is any object with `update(detections, image_hw, model_hw)` that returns targets with
+`.track_id`, `.tlwh` (left, top, width, height) and `.score`. `detections` is `(N, 5)`:
+`x1, y1, x2, y2, score`. A new one is built for every chunk by `factory(fps=..., **params)`.
+
+If it needs pixels, set `needs_frames = True`. It is then called as
+`update(detections, image_hw, model_hw, image=frame)`, with `frame` an `(H, W, 3)` uint8 array in
+**BGR** order. `trackan.track.trackers.crops(frame, boxes)` cuts out the boxes.
+
+1. Copy `trackan/track/template_tracker.py`, which matches like `iou` and already receives crops.
+2. Add your model where it says `YOUR MODEL GOES HERE`.
+3. Run it with `TRACKERS="iou your.module:factory"` on saved detections, so both rows use the same
+   boxes and scoring. For a module outside this repository, add its folder to `PYTHONPATH`.
+
+A model that detects and tracks together does not fit this interface. Have it write one MOT track
+file per chunk, `<chunk id>.txt` with rows `frame,id,left,top,width,height,conf,-1,-1,-1`, and
+score the folder with `python -m trackan.score.track --release-root ROOT --tracks DIR`. Keep
+boxes inside the image: a box outside it counts as a false positive.
+
+#### Re-ID
+
+No appearance (re-ID) tracker is included yet. Fine-tuning a re-ID model on fish would need
 crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
 different times, a split by chunk or video, and metric learning (triplet plus identity loss);
 it can only separate fish within a chunk, because identities are not linked across chunks.
