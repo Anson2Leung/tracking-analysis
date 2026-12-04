@@ -553,7 +553,21 @@ using all of FishTrack23.
 
 #### Re-ID
 
-No appearance (re-ID) tracker is included yet. Fine-tuning a re-ID model on fish would need
+BoT-SORT can use appearance: add `--tracker-param use_embeddings=true` (and optionally
+`reid_model=...`, `reid_device=cuda:0`). To compare with the frozen motion-only BoT-SORT, keep its
+thresholds and pass `--no-score-filter`, because the frozen run saw every box:
+
+    python -m trackan.score.compare --base $SCRATCH/runs/baseline-v1 --name ft23-validate       --release-root $SCRATCH/fishtrack23_clean/data/shard_4       --dets-run $SCRATCH/runs/ft23-validate-e10 --no-score-filter --tracker boxmot:botsort       --tracker-param track_high_thresh=0.3 --tracker-param track_low_thresh=0.1       --tracker-param new_track_thresh=0.3 --tracker-param use_embeddings=true       --tracker-param reid_device=cuda:0 --out $SCRATCH/runs/compare/botsort-reid-ft23
+
+The default model is trained on people, not fish.
+
+On Koa, download the weights once on a login node, then submit the job from the repository root
+(`NAME=comp-extra` for competition extra):
+
+    $PY -c "from boxmot.reid import ReIDConfig, create_reid_encoder; create_reid_encoder(ReIDConfig(device='cpu'))"
+    sbatch scripts/reid_e0.slurm
+
+No fish re-ID model is included. Fine-tuning a re-ID model on fish would need
 crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
 different times, a split by chunk or video, and metric learning (triplet plus identity loss);
 it can only separate fish within a chunk, because identities are not linked across chunks.
