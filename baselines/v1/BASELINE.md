@@ -66,4 +66,17 @@ Commit `c93ebe4`, baseline v1.
 | yolox / boxmot_ocsort | 56.30 | 49.04 | 27.32 | 292 |
 | yolox / boxmot_botsort | 58.74 | 50.94 | 29.21 | 162 |
 
+Halves by recording (tune: 18 recordings, 249 chunks, 81568 boxes; holdout: 17 recordings, 160 chunks, 51201 boxes).
+
+| detector / tracker | tune IDF1 | holdout IDF1 |
+|---|---|---|
+| rfdetr / iou | 56.22 | 53.30 |
+| rfdetr / boxmot_bytetrack | 53.91 | 51.51 |
+| rfdetr / boxmot_ocsort | 57.80 | 55.49 |
+| rfdetr / boxmot_botsort | 60.04 | 56.93 |
+| yolox / iou | 57.70 | 52.14 |
+| yolox / boxmot_bytetrack | 57.09 | 53.26 |
+| yolox / boxmot_ocsort | 58.28 | 52.82 |
+| yolox / boxmot_botsort | 60.58 | 55.52 |
+
 Detection checksums: rfdetr `97bb891fb1f8`, yolox `17b4d79d6a5a`
