@@ -9,10 +9,10 @@ or ``boxmot:botsort``. Algorithm settings go in ``--tracker-param key=value`` an
 ``boxmot.create_tracker(name, **options)`` unchanged, so use boxmot's own option names, for
 example ``--tracker-param max_lost_frames=60`` for BoT-SORT.
 
-Only the motion trackers are supported for now. They never see the image pixels: boxmot wants a
-frame argument, so a blank image of the real size is passed. BoT-SORT's camera-motion
-compensation and appearance (re-ID) matching are switched off for that reason; turning them on
-needs the real frame (an optional ``image`` argument to ``update`` is the planned extension).
+By default the trackers are motion-only: boxmot wants a frame argument, so a blank image of the
+real size is passed, and BoT-SORT's camera-motion compensation and appearance (re-ID) matching
+are switched off. Setting ``use_cmc`` or ``use_embeddings`` to true makes the adapter ask for the
+real frames. Loading re-ID weights is not set up here.
 
 boxmot is AGPL-3.0 licensed; install it with ``uv sync --extra trackers``.
 """
@@ -49,6 +49,7 @@ class BoxmotAdapter:
                 f"boxmot cannot build tracker {name!r} with options {self.options}: {exc}"
             ) from exc
         self._blank: dict[tuple[int, int], np.ndarray] = {}
+        self.needs_frames = bool(self.options.get("use_cmc") or self.options.get("use_embeddings"))
 
     def _frame(self, image_hw) -> np.ndarray:
         size = (int(image_hw[0]), int(image_hw[1]))
@@ -56,7 +57,7 @@ class BoxmotAdapter:
             self._blank[size] = np.zeros((size[0], size[1], 3), dtype=np.uint8)
         return self._blank[size]
 
-    def update(self, detections, image_hw, model_hw):
+    def update(self, detections, image_hw, model_hw, image=None):
         """Track one frame. ``detections`` rows are ``x1, y1, x2, y2, score`` (or YOLOX rows)."""
         dets = np.asarray(detections, dtype=float)
         dets = dets.reshape((-1, dets.shape[-1] if dets.ndim == 2 and dets.size else 5))
@@ -64,7 +65,8 @@ class BoxmotAdapter:
         scale = min(model_hw[0] / float(image_hw[0]), model_hw[1] / float(image_hw[1]))
         # boxmot rows: x1, y1, x2, y2, conf, class (one class here)
         rows = np.column_stack([dets[:, :4] / scale, scores, np.zeros(len(dets))])
-        out = np.asarray(self.tracker.update(rows, self._frame(image_hw)), dtype=float)
+        frame = self._frame(image_hw) if image is None else image
+        out = np.asarray(self.tracker.update(rows, frame), dtype=float)
         if out.size == 0:
             return []
         out = out.reshape((-1, out.shape[-1]))

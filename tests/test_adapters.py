@@ -16,9 +16,11 @@ class _StubTracker:
     def __init__(self, name, options):
         self.name, self.options = name, options
         self.seen = []
+        self.frames = []
 
     def update(self, dets, frame):
         self.seen.append((dets.copy(), frame.shape))
+        self.frames.append(frame)
         # x1, y1, x2, y2, id, conf, cls, detection index; ids start at 0 like boxmot
         return np.array(
             [[d[0], d[1], d[2], d[3], i, d[4], 0, i] for i, d in enumerate(dets)], dtype=float
@@ -74,6 +76,17 @@ def test_botsort_defaults_to_motion_only(stub):
     assert stub[0].options == {"use_cmc": False, "use_embeddings": False}
     tracker_factory("boxmot:botsort", options={"use_cmc": True})()
     assert stub[1].options["use_cmc"] is True  # explicit options win
+
+
+def test_frames_are_asked_for_only_when_an_option_needs_pixels(stub):
+    assert not tracker_factory("boxmot:botsort")().needs_frames
+    assert not tracker_factory("boxmot:ocsort")().needs_frames
+    tracker = tracker_factory("boxmot:botsort", options={"use_cmc": True})()
+    assert tracker.needs_frames
+    frame = np.full((48, 64, 3), 7, dtype=np.uint8)
+    tracker.update(np.empty((0, 5)), [48, 64], [48, 64], image=frame)
+    assert stub[-1].seen[0][1] == (48, 64, 3)
+    assert stub[-1].frames[0] is frame  # the real image, not a blank one
 
 
 def test_unknown_option_is_a_clear_value_error(stub):
