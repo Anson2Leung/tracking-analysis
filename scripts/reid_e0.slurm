@@ -12,15 +12,17 @@
 # E0: does appearance (re-ID) help BoT-SORT? Compares BoT-SORT with generic re-ID weights against
 # the frozen motion-only BoT-SORT: same detections, thresholds and scoring.
 #
-# Download the weights first on a login node (see "Re-ID" in src/trackan/track/README.md), then,
-# from the repository root:
-#   sbatch scripts/reid_e0.slurm                      # FishTrack23 validate
-#   NAME=comp-extra sbatch scripts/reid_e0.slurm      # competition extra
+# Fetch the weights first and set REID_MODEL to their full path (see "Re-ID" in
+# src/trackan/track/README.md: on Koa the built-in model name does not work). Then, from the
+# repository root:
+#   sbatch --export=ALL,REID_MODEL=/full/path/osnet_x0_25_msmt17.pt scripts/reid_e0.slurm
+#   NAME=comp-extra sbatch --export=ALL,NAME,REID_MODEL=/full/path/... scripts/reid_e0.slurm
 # Do not `git pull` while the job runs: it reads the code from the repository.
 #
 # Settings (environment variables): NAME (ft23-validate, comp-extra or comp-validate),
 # SCRATCH, PYTHON_BIN, CONTROL (1 = also rerun without re-ID, which must differ by zero),
-# REID_MODEL (default: boxmot's OSNet x0.25 trained on MSMT17, a person model).
+# REID_MODEL (a weights file or boxmot model name; the default name is OSNet x0.25 trained on
+# MSMT17, a person model).
 
 set -Eeuo pipefail
 

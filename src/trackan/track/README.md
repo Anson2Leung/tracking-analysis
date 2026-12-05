@@ -561,11 +561,23 @@ thresholds and pass `--no-score-filter`, because the frozen run saw every box:
 
 The default model is trained on people, not fish.
 
-On Koa, download the weights once on a login node, then submit the job from the repository root
-(`NAME=comp-extra` for competition extra):
+On Koa, fetch the weights once and pass their **full path**. Two things stop boxmot doing this
+itself there: its downloader fails with the installed `gdown` (`unexpected keyword argument
+'fuzzy'`), and its built-in model name looks for `models/` under the folder you run from. Keep the
+file name, which is how boxmot picks the preprocessing:
 
-    $PY -c "from boxmot.reid import ReIDConfig, create_reid_encoder; create_reid_encoder(ReIDConfig(device='cpu'))"
-    sbatch scripts/reid_e0.slurm
+    mkdir -p $SCRATCH/reid_models
+    curl -L -o $SCRATCH/reid_models/osnet_x0_25_msmt17.pt       "https://drive.google.com/uc?export=download&id=1sSwXSUlj4_tHZequ_iZ8w_Jh0VaRQMqF"
+    ls -lh $SCRATCH/reid_models      # about 3 MB; a few KB means a web page came back
+
+Then submit from the repository root, on a node where `$PY` works (`NAME=comp-extra` for
+competition extra, `CONTROL=0` to skip the rerun without re-ID):
+
+    sbatch --export=ALL,REID_MODEL=$(readlink -f $SCRATCH/reid_models/osnet_x0_25_msmt17.pt)       scripts/reid_e0.slurm
+
+**Result on FishTrack23** (job 15753016): this person model made BoT-SORT worse. Held-out pooled
+IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
+appearance settings. The job took just under 3 hours and used about 5% of the GPU.
 
 No fish re-ID model is included. Fine-tuning a re-ID model on fish would need
 crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
