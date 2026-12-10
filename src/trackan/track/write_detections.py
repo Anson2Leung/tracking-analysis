@@ -154,10 +154,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="only the first N chunks by id (smoke runs; give the same N to run_tracker and score)",
     )
     parser.add_argument(
-        "--detector", default="yolox", help="yolox, rfdetr or package.module:factory"
+        "--detector", default="yolox", help="yolox, rfdetr, yolo26 or package.module:factory"
     )
     parser.add_argument("--exp-file", help="yolox: experiment file")
-    parser.add_argument("--checkpoint", help="yolox or rfdetr: trained checkpoint (.pth)")
+    parser.add_argument("--checkpoint", help="yolox, rfdetr or yolo26: trained checkpoint")
     parser.add_argument("--device", help="torch device, for example cuda:0")
     parser.add_argument(
         "--conf", type=float, help="confidence floor (yolox default: exp; rfdetr default: 0.05)"
@@ -191,8 +191,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             params[key] = getattr(args, key)
     if args.detector == "yolox" and not (params.get("exp_file") and params.get("checkpoint")):
         parser.error("the yolox detector needs --exp-file and --checkpoint")
-    if args.detector == "rfdetr" and not params.get("checkpoint"):
-        parser.error("the rfdetr detector needs --checkpoint")
+    if args.detector in ("rfdetr", "yolo26") and not params.get("checkpoint"):
+        parser.error(f"the {args.detector} detector needs --checkpoint")
 
     try:
         sequences = (

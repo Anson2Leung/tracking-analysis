@@ -569,6 +569,30 @@ gap, old ID on a false box), also by fish size. On Koa, from the repository root
 
 The report is `$SCRATCH/runs/errors/botsort-ft23-tune/errors.md`.
 
+#### YOLO26-X and RF-DETR-L
+
+The weight paths are under [Where things are on Koa](#where-things-are-on-koa). Make their
+environment once, then submit, naming the YOLO26-X weights you want (default `seed0/heldout`):
+
+    bash scripts/setup_detx_env.sh                        # once, on a login node
+    sbatch scripts/detect_x.slurm                         # seed0/heldout
+    sbatch scripts/detect_x.slurm seed2/heldout           # another model
+    sbatch scripts/detect_x.slurm seed0/heldout seed1/heldout
+
+Choices are `seed<0-2>/<heldout|fold0|fold1|fold2>`; the weights' own README says the folds are
+for cross-validation only. Each selection is frozen, with oracle rows, into
+`$SCRATCH/runs/baseline-v2-<selection>`; pass its `config.json` as `--config` to `compare` and
+`errors`.
+
+Before trusting the numbers:
+
+- Only FishTrack23 is run. The YOLO26-X `heldout` models trained on the competition supplement
+  (`extra`) and on most labeled competition validate chunks.
+- Which videos the RF-DETR-L checkpoints trained on is unverified, so their holdout scores may
+  be inflated.
+- RF-DETR-L runs on 704 px tiles with 20% overlap (`--param tile=704`), because that is how its
+  training set is named. Check the two-chunk scores at the top of the job log.
+
 #### Re-ID
 
 BoT-SORT can use appearance: add `--tracker-param use_embeddings=true` (and optionally
@@ -672,3 +696,28 @@ It writes `frame_0001.png`, ... and `<chunk>.mp4` (when OpenCV is installed) to
 `OUT_DIR/viz/<detector>_<tracker>_<chunk>/`. Options: `--frames 1-50`, `--max-width` (default
 1920, 0 keeps full size), `--fps` (default 10), `--no-video`, `--out DIR`. Ground-truth and
 predicted ids are numbered independently; look for one fish keeping one id over time.
+
+## Where things are on Koa
+
+All under `$SCRATCH` = `/home/ansonl32/koa_scratch`.
+
+| What | Path |
+|---|---|
+| FishTrack23 evaluation data | `fishtrack23_clean/data/shard_4` (split `validate`) |
+| FishTrack23 training layouts | `fishtrack23_coco`, `fishtrack23_rfdetr` |
+| Competition data | `Competition_Dataset` (`extra` links to `detection_tracking supplement/public`) |
+| YOLOX-S weights | `YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth` |
+| RF-DETR Small weights (baseline v1) | `RFDETR_outputs/rfdetr_small-fishtrack23-e10/checkpoint_best_total.pth` |
+| YOLO26-X weights (folder says L) | `YOLO26_L/seed<0-2>/<heldout, fold0-2>/last.pt` |
+| RF-DETR-L weights (folder says X) | `RFDETR_X/base_last.ckpt`, `RFDETR_X/comp_last.ckpt` |
+| Re-ID weights | `reid_models/osnet_x0_25_msmt17.pt` |
+| Detections and results | `runs/`: `*-e10` (v1 detections), `ft23-validate-x`, `baseline-v1`, `baseline-v2-*`, `errors/`, `compare/` |
+| Environments | `fishtrack23-env` (v1, tracking, scoring), `detx-env` (YOLO26-X, RF-DETR-L) |
+
+Only the YOLO26-X and RF-DETR-L folders have been confirmed on Koa; the rest come from the
+scripts and earlier runs. To check them:
+
+    cd $SCRATCH && ls -d fishtrack23_clean/data/shard_4/validate fishtrack23_coco fishtrack23_rfdetr \
+      Competition_Dataset/extra YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth \
+      RFDETR_outputs/rfdetr_small-fishtrack23-e10/checkpoint_best_total.pth YOLO26_L/seed*/*/last.pt \
+      RFDETR_X/*.ckpt reid_models/* runs/* fishtrack23-env detx-env

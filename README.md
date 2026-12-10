@@ -18,8 +18,9 @@ renamed from `cdc` to `trackan`.
   committed v1 table does not have them yet.
 - Next: run the identity error analysis (`scripts/error_analysis.slurm`), then decide whether to
   train a fish re-ID model.
-- Fish-trained YOLO26-X weights and further checkpoints have been received; they are not yet
-  supported or evaluated here.
+- YOLO26-X and two RF-DETR-L checkpoints can be run with `scripts/detect_x.slurm` (not yet run;
+  results will be baseline v2, FishTrack23 only). Weight and data paths:
+  [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
 ## Setup
 
