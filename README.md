@@ -2,19 +2,31 @@
 
 Compares detectors (YOLOX-S, RF-DETR Small) as the front end of a multi-object
 tracking pipeline for underwater fish video: train each detector on FishTrack23,
-write detections, track them with ByteTrack, and score the tracks (HOTA, MOTA, IDF1).
-More trackers are planned.
+write detections, track them (IoU, ByteTrack, OC-SORT, BoT-SORT or your own tracker),
+and score the tracks (HOTA, MOTA, IDF1) against a frozen baseline.
 
 Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
+
+## Status (2026-12-09)
+
+- Baseline v1 is frozen ([table](baselines/v1/BASELINE.md)). To beat: BoT-SORT, FishTrack23
+  holdout pooled IDF1 56.9 (RF-DETR) and 55.5 (YOLOX).
+- Re-ID experiment E0 (a person model in BoT-SORT) made it worse.
+- Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes). The
+  committed v1 table does not have them yet.
+- Next: run the identity error analysis (`scripts/error_analysis.slurm`), then decide whether to
+  train a fish re-ID model.
+- Fish-trained YOLO26-X weights and further checkpoints have been received; they are not yet
+  supported or evaluated here.
 
 ## Setup
 
 Install uv (https://docs.astral.sh/uv/), then from the repo root:
 
     uv sync                    # light install: data, tracking, scoring, tests
-    uv sync --extra detect     # GPU machines: adds torch, ultralytics, rfdetr
+    uv sync --extra detect     # GPU machines: adds torch, rfdetr
 
 Python 3.11 is pinned in .python-version, and uv.lock pins every package.
 
@@ -139,7 +151,7 @@ does with these files, and the settings that follow:
 
 ### Validate the loader-to-tracker pipeline
 
-`tests/test_track_pipeline.py` feeds each chunk's per-frame boxes from
+`tests/test_bytetrack_oracle.py` feeds each chunk's per-frame boxes from
 `load_release` to ByteTrack in the order the loader returns them, assigning a
 confidence of 1.0 because ground-truth boxes stand in for detections. It checks
 that every frame retains one tracker ID per official fish, maps those IDs back
@@ -151,13 +163,13 @@ Install the project dev dependencies and the official ByteTrack checkout in the
 same environment, then run the synthetic example:
 
     scripts/build_synthetic.sh
-    uv run pytest tests/test_track_pipeline.py -q
+    uv run pytest tests/test_bytetrack_oracle.py -q
 
 The synthetic release defaults to `data/demo_001/participants`. To use a
 different synthetic release or include a real validate split, set either or
 both variables to release roots (directories containing `manifest.json`):
 
-    TRACKAN_SYNTHETIC_ROOT=/path/to/synthetic/participants TRACKAN_REAL_VALIDATE_ROOT=/path/to/real/participants uv run pytest tests/test_track_pipeline.py -q
+    TRACKAN_SYNTHETIC_ROOT=/path/to/synthetic/participants TRACKAN_REAL_VALIDATE_ROOT=/path/to/real/participants uv run pytest tests/test_bytetrack_oracle.py -q
 
 Both paths are optional and can be filled in on a machine that has the
 releases. The loader provides boxes but not detection confidence; the sanity
@@ -190,9 +202,10 @@ CI runs all three on every push to main and on every pull request.
     src/trackan/data       loading the data, format converters (COCO, YOLO, MOT)
     src/trackan/track      trackers, detector backends, det-file runner, Koa test scripts
     src/trackan/track/baseline  detector training (YOLOX, RF-DETR) and data prep
-    src/trackan/score      tracking metrics (TrackEval: HOTA, MOTA, IDF1)
+    src/trackan/score      metrics (TrackEval), frozen baseline, comparison, error analysis
+    baselines/             baseline settings and frozen tables
     tests/                 pytest tests, run on the synthetic example
-    scripts/               data download and unzip helpers
+    scripts/               data download, unzip helpers and Koa jobs
 
 ## Tracking
 
