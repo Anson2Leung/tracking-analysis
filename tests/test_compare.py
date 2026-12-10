@@ -2,6 +2,7 @@
 # pylint: disable=missing-function-docstring
 
 import json
+import shutil
 
 import pytest
 from _synth_release import make_release
@@ -51,6 +52,21 @@ def test_freeze_can_be_restarted_and_summarised(frozen, capsys):
     assert "| det / iou | 100.00 | 100.00 | 100.00 | 0 |" in text
     assert "| det | " in text  # detection score
     assert "0101" not in text  # nothing per chunk
+    assert "| oracle / iou | 100.00 | 100.00 | 100.00 | 0 |" in text
+
+
+def test_oracle_can_be_added_to_a_frozen_split(frozen):
+    tmp_path, _, args, common = frozen
+    folder = tmp_path / "base" / "synth"
+    shutil.rmtree(folder / "oracle")
+    with pytest.raises(SystemExit, match="oracle baseline is missing"):
+        compare.main([*common, "--tracker", "iou", "--out", str(tmp_path / "x")])
+    before = (folder / "manifest.json").read_text(encoding="utf-8")
+    release = args[args.index("--release-root") + 1]
+    baseline.main(["oracle", "--name", "synth", "--release-root", release,
+                   "--base", str(tmp_path / "base")])  # fmt: skip
+    assert (folder / "oracle" / "iou.json").is_file()
+    assert (folder / "manifest.json").read_text(encoding="utf-8") == before
 
 
 def test_same_tracker_has_zero_difference_and_low_scores_are_filtered(frozen):
@@ -61,6 +77,8 @@ def test_same_tracker_has_zero_difference_and_low_scores_are_filtered(frozen):
     assert result["IDF1_diff"] == 0 and result["IDF1_interval"] == [0.0, 0.0]
     assert (result["better"], result["worse"], result["same"]) == (0, 0, 2)
     assert result["verdict"] == "too few recordings"  # only two
+    oracle = json.loads((out / "comparison.json").read_text(encoding="utf-8"))["oracle"]["iou"]
+    assert oracle["IDF1"] == 1 and oracle["IDF1_diff"] == 0
     assert "This is the tuning split" in (out / "comparison.md").read_text(encoding="utf-8")
     kept = read_rows(out / "det" / "dets" / "0101.txt")
     assert all(row[-1] >= 0.3 for items in kept.values() for row in items)
@@ -99,11 +117,11 @@ def test_holdout_split_is_reported_in_two_halves(frozen):
     out = tmp_path / "halves"
     compare.main([*common, "--tracker", "iou", "--out", str(out)])
     result = json.loads((out / "comparison.json").read_text(encoding="utf-8"))
-    assert list(result) == ["det, holdout", "det, tune"]
+    assert list(result) == ["det, holdout", "oracle, holdout", "det, tune", "oracle, tune"]
     assert result["det, tune"]["iou"]["verdict"] == "development only"
     assert result["det, holdout"]["iou"]["IDF1_diff"] == 0
     assert result["det, holdout"]["iou"]["HOTA_diff"] is None
-    assert sum(result[key]["iou"]["chunks"] for key in result) == 2
+    assert sum(result[key]["iou"]["chunks"] for key in result if key.startswith("det")) == 2
     table = tmp_path / "BASELINE.md"
     baseline.main(["table", "--config", str(config), "--base", str(tmp_path / "base"),
                    "--out", str(table)])  # fmt: skip

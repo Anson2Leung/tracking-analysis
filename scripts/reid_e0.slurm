@@ -10,7 +10,8 @@
 #SBATCH --error=reid-e0-%j.err
 
 # E0: does appearance (re-ID) help BoT-SORT? Compares BoT-SORT with generic re-ID weights against
-# the frozen motion-only BoT-SORT: same detections, thresholds and scoring.
+# the frozen motion-only BoT-SORT: same detections, thresholds and scoring, plus the oracle
+# (ground-truth boxes).
 #
 # Fetch the weights first and set REID_MODEL to their full path (see "Re-ID" in
 # src/trackan/track/README.md: on Koa the built-in model name does not work). Then, from the
@@ -56,6 +57,10 @@ ARGS=(--tracker-param track_high_thresh=0.3 --tracker-param track_low_thresh=0.1
   --tracker-param new_track_thresh=0.3)
 REID=(--tracker-param use_embeddings=true --tracker-param reid_device=cuda:0
   --tracker-param "reid_model=$REID_MODEL")
+
+# compare needs the oracle baseline; finished results are kept
+"$PYTHON_BIN" -m trackan.score.baseline oracle --name "$NAME" --release-root "$ROOT_DIR" \
+  --base "$BASE"
 
 echo "=== two-chunk check"
 "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$ROOT_DIR" --split "$SPLIT" \

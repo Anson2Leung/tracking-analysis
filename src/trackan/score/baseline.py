@@ -5,8 +5,13 @@ detector and tracker, the detection score, and a manifest (checksums of the dete
 Finished files are skipped, so an interrupted run can simply be started again. ``table`` turns
 all frozen splits into one Markdown summary. The settings are in ``baselines/v1/config.json``.
 
+Every split also gets ``oracle`` results: the same trackers on ground-truth boxes. ``freeze``
+makes them; ``oracle`` adds them to a split frozen without, leaving its other results alone.
+
     python -m trackan.score.baseline freeze --name comp-extra --release-root ROOT \\
       --dets-run RUNS/comp-extra-e10 --base RUNS/baseline-v1
+    python -m trackan.score.baseline oracle --name comp-extra --release-root ROOT \\
+      --base RUNS/baseline-v1
     python -m trackan.score.baseline table --base RUNS/baseline-v1 --out BASELINE.md
 
 ``--dets-run`` is a finished run folder holding ``<detector>/dets``.
@@ -28,6 +33,7 @@ from trackan.score.track import COMBINED, score
 from trackan.track import run_tracker
 
 DEFAULT_CONFIG = Path("baselines/v1/config.json")
+ORACLE = "oracle"  # results on ground-truth boxes, listed next to the detectors
 
 
 def load_config(path: Path) -> dict:
@@ -36,6 +42,8 @@ def load_config(path: Path) -> dict:
     missing = {"version", "score_cut", "detectors", "trackers", "splits"} - set(config)
     if missing:
         raise ValueError(f"{path}: missing {sorted(missing)}")
+    if ORACLE in config["detectors"]:
+        raise ValueError(f"{path}: no detector may be called {ORACLE!r}")
     return config
 
 
@@ -94,7 +102,7 @@ def _half_table(manifest: dict, folder: Path) -> list[str]:
     """Pooled IDF1 of the tune and holdout halves; counts only, no recording ids."""
     parts = halves(manifest["recordings"])
     rows, sizes = [], {}
-    for detector in sorted(manifest["checksums"]):
+    for detector in [*sorted(manifest["checksums"]), ORACLE]:
         for label in manifest["trackers"]:
             result = folder / detector / f"{label}.json"
             if not result.is_file():
@@ -148,11 +156,17 @@ def commit() -> str:
 
 
 def track_and_score(
-    release_roots: Sequence[str], split: str, dets: Path, spec: str, args: list[str], tracks: Path
+    release_roots: Sequence[str],
+    split: str,
+    dets: Path | None,
+    spec: str,
+    args: list[str],
+    tracks: Path,
 ) -> dict:
-    """Run one tracker over saved detections and score its tracks."""
+    """Run one tracker over saved detections (``None``: ground-truth boxes) and score it."""
+    boxes = ["--from-release"] if dets is None else ["--detections", str(dets)]
     run_tracker.main(
-        ["--release-root", *release_roots, "--split", split, "--detections", str(dets),
+        ["--release-root", *release_roots, "--split", split, *boxes,
          "--tracker", spec, "--out", str(tracks), "--overwrite", *args]
     )  # fmt: skip
     return score(tracks, split, release_roots=list(release_roots))
@@ -212,6 +226,39 @@ def freeze(
                 ["--release-root", *release_roots, "--split", split, "--detections", str(dets),
                  "--sweep-conf", "--json", str(target)]
             )  # fmt: skip
+    freeze_oracle(name, release_roots, base)
+    return out
+
+
+def freeze_oracle(name: str, release_roots: Sequence[str], base: Path) -> Path:
+    """Score the trackers of a frozen split on ground-truth boxes into ``base/name/oracle``."""
+    frozen = base / name / "manifest.json"
+    if not frozen.is_file():
+        raise ValueError(f"{frozen} is missing: freeze this split first")
+    manifest = json.loads(frozen.read_text(encoding="utf-8"))
+    out = base / name / ORACLE
+    todo = {
+        label: tracker
+        for label, tracker in manifest["trackers"].items()
+        if not (out / f"{label}.json").is_file()
+    }
+    if not todo:
+        print(f"{out} is complete, skipping", flush=True)
+        return out
+    split = manifest["split"]
+    if recordings(release_roots, split) != manifest["recordings"]:
+        raise ValueError(f"{', '.join(release_roots)}: not the chunks {frozen} was made from")
+    record = {"commit": commit(), "trackers": manifest["trackers"]}
+    old_path = out / "manifest.json"
+    if old_path.is_file() and json.loads(old_path.read_text(encoding="utf-8")) != record:
+        raise ValueError(f"{out} was started with a different commit or trackers; delete it")
+    write_json(old_path, record)
+    for label, tracker in todo.items():
+        print(f"=== {name}: {ORACLE} / {label}", flush=True)
+        scores = track_and_score(
+            release_roots, split, None, tracker["spec"], tracker["args"], out / "tracks" / label
+        )
+        write_json(out / f"{label}.json", scores)
     return out
 
 
@@ -233,8 +280,14 @@ def summary_table(base: Path, config: dict | None = None) -> str:
             f"## {manifest['name']}",
             "",
             f"Commit `{manifest['commit']}`, baseline {manifest['version']}.",
+            "`oracle` rows are the same trackers on ground-truth boxes.",
             "",
         ]
+        oracle = folder / ORACLE / "manifest.json"
+        if oracle.is_file():
+            made = json.loads(oracle.read_text(encoding="utf-8"))["commit"]
+            if made != manifest["commit"]:
+                lines[-1:] = [f"Oracle commit `{made}`.", ""]
         detection = []
         for found in sorted(folder.glob("*/detection_score.json")):
             d = json.loads(found.read_text(encoding="utf-8"))
@@ -242,7 +295,7 @@ def summary_table(base: Path, config: dict | None = None) -> str:
         if detection:
             lines += ["| detector | SD at conf 0.5 |", "|---|---|", *detection, ""]
         lines += ["| detector / tracker | IDF1 | HOTA | MOTA | IDSW |", "|---|---|---|---|---|"]
-        for detector in sorted(manifest["checksums"]):
+        for detector in [*sorted(manifest["checksums"]), ORACLE]:
             for label in manifest["trackers"]:
                 result = folder / detector / f"{label}.json"
                 if not result.is_file():
@@ -271,6 +324,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     one.add_argument("--dets-run", required=True, type=Path, help="folder with <detector>/dets")
     one.add_argument("--base", required=True, type=Path, help="baseline output folder")
     one.add_argument("--no-detection-score", action="store_true")
+    only = commands.add_parser("oracle", help="add ground-truth-box results to a frozen split")
+    only.add_argument("--name", required=True, help="split name in the baseline")
+    only.add_argument("--release-root", nargs="+", required=True)
+    only.add_argument("--base", required=True, type=Path, help="frozen baseline folder")
     two = commands.add_parser("table", help="write the Markdown summary")
     two.add_argument("--base", required=True, type=Path)
     two.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -287,6 +344,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                 not args.no_detection_score,
             )
             print(f"Done. Frozen split is in {out}")
+        elif args.command == "oracle":
+            out = freeze_oracle(args.name, args.release_root, args.base)
+            print(f"Done. Oracle results are in {out}")
         else:
             args.out.write_text(
                 summary_table(args.base, load_config(args.config)), encoding="utf-8"

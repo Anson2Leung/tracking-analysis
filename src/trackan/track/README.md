@@ -537,19 +537,37 @@ stopped job can be restarted):
     python -m trackan.score.baseline freeze --name comp-extra --release-root $ROOT       --dets-run $SCRATCH/runs/comp-extra-e10 --base $SCRATCH/runs/baseline-v1
     python -m trackan.score.baseline table --base $SCRATCH/runs/baseline-v1 --out BASELINE.md
 
+Every frozen split also holds `oracle` results, the same trackers on ground-truth boxes, which
+show what the tracker loses when detection is perfect. `freeze` makes them; for a split frozen
+before they existed, add them without touching its other results:
+
+    python -m trackan.score.baseline oracle --name comp-extra --release-root $ROOT       --base $SCRATCH/runs/baseline-v1
+
 Then test a tracker against it, on the same detections and scoring:
 
     python -m trackan.score.compare --base $SCRATCH/runs/baseline-v1 --name comp-extra       --release-root $ROOT --dets-run $SCRATCH/runs/comp-extra-e10       --tracker my.module:factory --out $SCRATCH/runs/compare/mine-extra
 
 Your tracker gets only boxes with confidence 0.3 or more unless you pass `--no-score-filter`.
 `comparison.md` gives the pooled IDF1 difference to each baseline with a 95% interval from
-resampling recordings, and a verdict (none with fewer than 10 recordings).
+resampling recordings, and a verdict (none with fewer than 10 recordings). It always runs your
+tracker on ground-truth boxes too and reports that as the `oracle` section.
 
 `ft23-validate` is split by recording into a `tune` and a `holdout` half (fixed by a hash of the
 recording id). Tune on `tune`, and read `holdout` sparingly: only it gives a verdict. Do not train
 a tracker on the holdout recordings. `comp-extra` has too few recordings for a verdict; use it to
 see whether a gain also shows on competition footage. The baseline's own settings were chosen
 using all of FishTrack23.
+
+#### Where identities are lost
+
+`trackan.score.errors` reads the baseline's saved BoT-SORT tracks, for each detector and for the
+oracle, on the `tune` half only. It splits the lost identity matches into wrong identity, no track
+box, weak detection and no detection, and flags each ID switch (detection gap, overlap, annotation
+gap, old ID on a false box), also by fish size. On Koa, from the repository root:
+
+    sbatch scripts/error_analysis.slurm      # adds the oracle baselines first; CPU only
+
+The report is `$SCRATCH/runs/errors/botsort-ft23-tune/errors.md`.
 
 #### Re-ID
 
