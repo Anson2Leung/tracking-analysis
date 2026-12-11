@@ -636,6 +636,27 @@ numbers the team publishes (it needs the team's `perframe_heldout.pth`, `RFDETR_
 | Tracker | supervision 0.30.6 ByteTrack, defaults, activation threshold nested over 0.30 to 0.70 (held out: 0.65), a fresh tracker per chunk | `--tracker trackan.track.team_bytetrack:factory --tracker-param threshold=0.65` (code in `track/sv_bytetrack`, copied from the team) |
 | Score | detection F1 of the tracked boxes and pooled IDF1 with `cdc.score.doc04` | `python -m trackan.score.reproduce`: the same, from the team's scorer and from ours |
 
+**Is our pipeline the team's?** `python -m trackan.score.compare_team --team-src TEAM/src ...` imports
+the team's own functions (an export of `CDC-Challenge-2026` `main`, `git archive origin/main src/cdc`)
+and runs them next to ours on the same inputs. On the public demo release and on a made-up release
+with edge cases (boxes sticking out, gaps, weak boxes), checked 2026-12-11 against `main` at
+`f35fe92`:
+
+| Stage | Result |
+|---|---|
+| 1 ByteTrack: ids and boxes after clean-up, thresholds 0.30 to 0.70 | identical (difference 0) |
+| 2 gap filling | identical |
+| 3 box clean-up (2000 boxes in, across and outside the image) | identical |
+| 4 tracking score: the team's `score_tracking`, the team scorer copy, our scorers | identical |
+| 5 detector post-processing with a stand-in model (floor 0.1, batch 8, box order) | identical |
+| 6 settings (tracker defaults, model layout 864/54/16, floor 0.1, thresholds) | identical |
+| 7, 8 the real RF-DETR-L model, and end to end | not yet run: `sbatch scripts/compare_team_koa.slurm` |
+
+`tests/test_compare_team.py` runs the same check (set `CDC_TEAM_SRC`) and also fails when our
+tracker is changed. Until stages 7 and 8 have run on Koa, only the code around the model is
+confirmed to match, not the model's outputs. YOLO26-X has no team command on `main`, so it is
+compared only through the published numbers.
+
 Published numbers: RF-DETR-L held out, detection F1 0.943 and IDF1 0.989; six tune chunks 0.911 and
 0.942; YOLO26-X after ByteTrack (mean of three seeds) tune pooled 0.911, held out 0.961. The check
 passes when the team scorer's number is within 0.002 of the published one.
