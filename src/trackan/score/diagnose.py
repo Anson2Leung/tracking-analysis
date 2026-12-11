@@ -357,6 +357,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     != manifest["checksums"][detector]
                 ):
                     raise ValueError(f"{detector}: not the baseline's detections")
+            only = manifest.get("chunks")  # a baseline may hold only some chunks of its split
             if role == "holdout":
                 only = baseline.halves(manifest["recordings"])["tune"]
             title = f"{args.name}" + (" (tuning half)" if only else "")

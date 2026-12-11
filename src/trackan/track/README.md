@@ -622,6 +622,27 @@ a gap between hand-labeled and interpolated labels means label drift; near-zero 
 32x32 even with every box means scale. `GALLERY=40` (default, FishTrack23 only) saves crops of the
 most confident false boxes and of missed fish under `$SCRATCH/runs/diagnose/<baseline>/ft23-validate/gallery`.
 
+#### Running the team's models and tracker as the team does
+
+The team's repository (`CDC-Challenge-2026`) runs its models like this, and
+`sbatch scripts/reproduce_team.slurm` does the same here, then checks the result against the
+numbers the team publishes (it needs the team's `perframe_heldout.pth`, `RFDETR_TEAM=...`):
+
+| | team | here |
+|---|---|---|
+| Chunks | competition validate: 6 tune chunks in 3 folds, held out 0306 and 0507; a model is scored only on chunks it was not trained on | `--chunks 0306 0507` (any chunk list works in `write_detections`, `run_tracker`, `score.track`, `score.detect` and in a baseline split's `"chunks"`) |
+| RF-DETR-L | `RFDETRLarge`, 864 px, whole frame, batches of 8, scores 0.1 and up, PIL RGB, boxes not clipped | `--detector rfdetr_team --checkpoint perframe_heldout.pth` |
+| YOLO26-X | one-to-many head with NMS, 960 px, iou 0.7, `max_det` 300, floor 0.01 | `--detector yolo26 --test-size 960 --conf 0.01` |
+| Tracker | supervision 0.30.6 ByteTrack, defaults, activation threshold nested over 0.30 to 0.70 (held out: 0.65), a fresh tracker per chunk | `--tracker trackan.track.team_bytetrack:factory --tracker-param threshold=0.65` (code in `track/sv_bytetrack`, copied from the team) |
+| Score | detection F1 of the tracked boxes and pooled IDF1 with `cdc.score.doc04` | `python -m trackan.score.reproduce`: the same, from the team's scorer and from ours |
+
+Published numbers: RF-DETR-L held out, detection F1 0.943 and IDF1 0.989; six tune chunks 0.911 and
+0.942; YOLO26-X after ByteTrack (mean of three seeds) tune pooled 0.911, held out 0.961. The check
+passes when the team scorer's number is within 0.002 of the published one.
+`python -m trackan.data.stats ROOT --list` tells which chunks of a release have all their images.
+The models of baseline v1 and v2 were not run this way (tiles, other floors, FishTrack23 images), so
+their numbers do not compare with the team's.
+
 #### YOLO26-X and RF-DETR-L
 
 The weight paths are under [Where things are on Koa](#where-things-are-on-koa). Make their

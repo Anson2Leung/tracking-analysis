@@ -298,12 +298,57 @@ def write_report(roots: list[str | Path], out: str | Path) -> Path:
     return path
 
 
+def list_chunks(roots: list[str | Path]) -> list[dict]:
+    """One row per manifest chunk: split, frames listed, frames with an image file, labels.
+
+    Reads only the manifests and checks which files exist, so it is cheap and shows at once
+    whether a chunk can be scored (all frames present and an ``annotations.json``).
+    """
+    rows = []
+    for root in map(Path, roots):
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        for entry in manifest["chunks"]:
+            folder = root / entry["path"]
+            present = sum((folder / "images" / f["image"]).is_file() for f in entry["frames"])
+            rows.append(
+                {
+                    "chunk": entry["chunk_id"],
+                    "split": entry["split"],
+                    "frames": len(entry["frames"]),
+                    "with_image": present,
+                    "labeled": (folder / "annotations.json").is_file(),
+                }
+            )
+    return sorted(rows, key=lambda r: (r["split"], r["chunk"]))
+
+
+def format_chunk_list(rows: list[dict]) -> str:
+    """The chunk table as Markdown; ``complete`` means every frame has an image and labels exist."""
+    lines = [
+        "| chunk | split | frames | with image | labeled | complete |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        done = r["labeled"] and r["with_image"] == r["frames"]
+        lines.append(
+            f"| {r['chunk']} | {r['split']} | {r['frames']} | {r['with_image']} | "
+            f"{'yes' if r['labeled'] else 'no'} | {'yes' if done else 'no'} |"
+        )
+    return "\n".join(lines)
+
+
 def main() -> None:
     """Command line entry point."""
     parser = argparse.ArgumentParser(description="Write aggregate dataset statistics")
     parser.add_argument("roots", nargs="+", help="release root(s) holding manifest.json")
     parser.add_argument("--out", default="runs/stats", help="output folder (git ignores runs/)")
+    parser.add_argument(
+        "--list", action="store_true", help="only list the chunks and whether they are complete"
+    )
     args = parser.parse_args()
+    if args.list:
+        print(format_chunk_list(list_chunks(args.roots)))
+        return
     print(f"wrote {write_report(args.roots, args.out)}")
 
 

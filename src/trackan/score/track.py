@@ -324,12 +324,14 @@ def score(
     min_frames: int = 2,
     missing_images: str = "skip",
     bounds_tolerance: float | None = 0.0,
+    chunk_ids: Sequence[str] | None = None,
 ) -> dict:
     """Score a directory of track files against a release or a prebuilt ground truth.
 
     ``bounds_tolerance`` pixels of overshoot are allowed before a box outside the image is
     invalid (``None`` = no check; needs a release, a prebuilt ground truth has no image sizes).
-    ``limit`` scores only the first N chunks by id (smoke runs). Chunks shorter than
+    ``limit`` scores only the first N chunks by id (smoke runs); ``chunk_ids`` only those chunks.
+    Chunks shorter than
     ``min_frames`` or without any box cannot be tracked and are left out of the scoring.
     """
     if bool(release_roots) == bool(gt_root):
@@ -345,6 +347,7 @@ def score(
                     missing_annotations=missing_annotations,
                     missing_images=missing_images,
                     limit=limit,
+                    chunk_ids=chunk_ids,
                 ),
                 key=lambda c: c.chunk_id,
             )[:limit]
@@ -397,6 +400,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="columns to print (the JSON always holds every metric)",
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    parser.add_argument(
+        "--chunks",
+        nargs="+",
+        metavar="ID",
+        help="only these chunks (default: every chunk of the split)",
+    )
     add_missing_annotations_argument(parser)
     parser.add_argument(
         "--min-frames", type=int, default=2, help="leave out chunks shorter than this (default 2)"
@@ -425,6 +434,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.min_frames,
             args.missing_images,
             None if args.no_bounds_check else args.bounds_tolerance,
+            args.chunks,
         )
     except (ScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

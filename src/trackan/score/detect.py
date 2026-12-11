@@ -220,6 +220,7 @@ def load_sequences(
     missing_annotations: str = "skip",
     missing_images: str = "skip",
     bounds_tolerance: float | None = BOUNDS_TOLERANCE,
+    chunk_ids: Sequence[str] | None = None,
 ) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
     """``{chunk id: [(gt, det) per frame]}``, detections read per chunk.
 
@@ -234,6 +235,7 @@ def load_sequences(
             missing_annotations=missing_annotations,
             missing_images=missing_images,
             limit=limit,
+            chunk_ids=chunk_ids,
         ),
         key=lambda c: c.chunk_id,
     )[:limit]
@@ -312,6 +314,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--sweep-conf", action="store_true", help="also report the best cut-off on a 0.05 grid"
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    parser.add_argument(
+        "--chunks",
+        nargs="+",
+        metavar="ID",
+        help="only these chunks (default: every chunk of the split)",
+    )
     add_missing_annotations_argument(parser)
     parser.add_argument(
         "--bounds-tolerance",
@@ -342,6 +350,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.missing_annotations,
             args.missing_images,
             None if args.no_bounds_check else args.bounds_tolerance,
+            args.chunks,
         )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

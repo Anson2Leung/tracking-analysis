@@ -210,6 +210,7 @@ def compare(args: argparse.Namespace) -> str:
             args.tracker,
             extra,
             args.out / detector / "tracks",
+            manifest.get("chunks"),
         )
         baseline.write_json(args.out / detector / "scores.json", new)
         if role == "holdout":

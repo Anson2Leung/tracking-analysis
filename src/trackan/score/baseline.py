@@ -59,14 +59,17 @@ def checksum(dets_dir: Path) -> str:
     return digest.hexdigest()
 
 
-def recordings(release_roots: Sequence[str], split: str) -> dict[str, str]:
-    """``{chunk id: recording id}`` of a split."""
+def recordings(
+    release_roots: Sequence[str], split: str, chunk_ids: Sequence[str] | None = None
+) -> dict[str, str]:
+    """``{chunk id: recording id}`` of a split (or of only ``chunk_ids``)."""
     chunks = load_release(
         list(release_roots),
         split=split,
         check=False,
         missing_annotations="skip",
         missing_images="skip",
+        chunk_ids=chunk_ids,
     )
     return {c.chunk_id: c.recording_id for c in chunks}
 
@@ -162,14 +165,19 @@ def track_and_score(
     spec: str,
     args: list[str],
     tracks: Path,
+    chunks: Sequence[str] | None = None,
 ) -> dict:
-    """Run one tracker over saved detections (``None``: ground-truth boxes) and score it."""
+    """Run one tracker over saved detections (``None``: ground-truth boxes) and score it.
+
+    ``chunks`` limits the run to those chunks of the split.
+    """
     boxes = ["--from-release"] if dets is None else ["--detections", str(dets)]
+    only = ["--chunks", *chunks] if chunks else []
     run_tracker.main(
-        ["--release-root", *release_roots, "--split", split, *boxes,
+        ["--release-root", *release_roots, "--split", split, *boxes, *only,
          "--tracker", spec, "--out", str(tracks), "--overwrite", *args]
     )  # fmt: skip
-    return score(tracks, split, release_roots=list(release_roots))
+    return score(tracks, split, release_roots=list(release_roots), chunk_ids=chunks or None)
 
 
 def freeze(
@@ -184,6 +192,7 @@ def freeze(
     if name not in config["splits"]:
         raise ValueError(f"unknown split name {name!r}; use {', '.join(config['splits'])}")
     split = config["splits"][name]["split"]
+    chunks = config["splits"][name].get("chunks")  # only these chunks of the split
     out = base / name
     detectors = {d: dets_run / d / "dets" for d in config["detectors"]}
     manifest = {
@@ -194,7 +203,8 @@ def freeze(
         "trackers": config["trackers"],
         "dets_run": str(dets_run),
         "checksums": {d: checksum(folder) for d, folder in detectors.items()},
-        "recordings": recordings(release_roots, split),
+        "recordings": recordings(release_roots, split, chunks),
+        **({"chunks": list(chunks)} if chunks else {}),
     }
     old_path = out / "manifest.json"
     if old_path.is_file():
@@ -217,6 +227,7 @@ def freeze(
                 tracker["spec"],
                 tracker["args"],
                 out / detector / "tracks" / label,
+                chunks,
             )
             write_json(target, scores)
         target = out / detector / "detection_score.json"
@@ -224,7 +235,7 @@ def freeze(
             print(f"=== {name}: {detector} detection score", flush=True)
             detect.main(
                 ["--release-root", *release_roots, "--split", split, "--detections", str(dets),
-                 "--sweep-conf", "--json", str(target)]
+                 *(["--chunks", *chunks] if chunks else []), "--sweep-conf", "--json", str(target)]
             )  # fmt: skip
     freeze_oracle(name, release_roots, base)
     return out
@@ -245,8 +256,8 @@ def freeze_oracle(name: str, release_roots: Sequence[str], base: Path) -> Path:
     if not todo:
         print(f"{out} is complete, skipping", flush=True)
         return out
-    split = manifest["split"]
-    if recordings(release_roots, split) != manifest["recordings"]:
+    split, chunks = manifest["split"], manifest.get("chunks")
+    if recordings(release_roots, split, chunks) != manifest["recordings"]:
         raise ValueError(f"{', '.join(release_roots)}: not the chunks {frozen} was made from")
     record = {"commit": commit(), "trackers": manifest["trackers"]}
     old_path = out / "manifest.json"
@@ -256,7 +267,13 @@ def freeze_oracle(name: str, release_roots: Sequence[str], base: Path) -> Path:
     for label, tracker in todo.items():
         print(f"=== {name}: {ORACLE} / {label}", flush=True)
         scores = track_and_score(
-            release_roots, split, None, tracker["spec"], tracker["args"], out / "tracks" / label
+            release_roots,
+            split,
+            None,
+            tracker["spec"],
+            tracker["args"],
+            out / "tracks" / label,
+            chunks,
         )
         write_json(out / f"{label}.json", scores)
     return out

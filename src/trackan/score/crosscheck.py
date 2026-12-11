@@ -35,14 +35,15 @@ MIN_FRAMES = 2  # as ``trackan.score.track.score`` leaves out shorter chunks
 LIST = 10  # differing chunks listed per row
 
 
-def load(release_roots: Sequence[str], split: str) -> list:
-    """Every chunk of the split, as the scorers load them, in id order."""
+def load(release_roots: Sequence[str], split: str, chunk_ids: Sequence[str] | None = None) -> list:
+    """Every chunk of the split (or only ``chunk_ids``), as the scorers load them, in id order."""
     chunks = load_release(
         list(release_roots),
         split=split,
         check=False,
         missing_annotations="skip",
         missing_images="skip",
+        chunk_ids=chunk_ids,
     )
     return sorted(chunks, key=lambda c: c.chunk_id)
 
@@ -108,10 +109,11 @@ def check_detection(
     dets_dir: Path,
     detector: str,
     conf: float,
+    only: Sequence[str] | None = None,
 ) -> dict:
     """Ours against the reference for one detector's saved detections."""
-    sequences = detect.load_sequences(roots, split, dets_dir)
-    chunks = {c.chunk_id: c for c in load(roots, split)}
+    sequences = detect.load_sequences(roots, split, dets_dir, chunk_ids=only)
+    chunks = {c.chunk_id: c for c in load(roots, split, only)}
     differing = []
     total_ours = total_ref = np.zeros((len(detect.THRESHOLDS), 3), dtype=np.int64)
     for chunk_id, frames in sequences.items():
@@ -133,11 +135,18 @@ def check_detection(
 
 
 def check_identity(
-    base: Path, name: str, roots: Sequence[str], split: str, source: str, label: str, chunks: list
+    base: Path,
+    name: str,
+    roots: Sequence[str],
+    split: str,
+    source: str,
+    label: str,
+    chunks: list,
+    only: Sequence[str] | None = None,
 ) -> dict:
     """Ours against the reference for one tracker's saved tracks (``source`` may be the oracle)."""
     folder = base / name / source / "tracks" / label
-    ours = score(folder, split, release_roots=list(roots))
+    ours = score(folder, split, release_roots=list(roots), chunk_ids=only)
     kept = [c for c in chunks if scored_by_tracking(c)]
     pooled, differing = np.zeros(3, dtype=np.int64), []
     for chunk in kept:
@@ -180,7 +189,8 @@ def run(
     split = manifest["split"]
     names = list(detectors or manifest["checksums"])
     labels = list(trackers or manifest["trackers"])
-    chunks = load(roots, split)
+    only = manifest.get("chunks")  # a baseline may hold only some chunks of its split
+    chunks = load(roots, split, only)
     result: dict = {"split": name, "conf": conf, "detection": {}, "identity": {}}
     for detector in names:
         dets_dir = dets_run / detector / "dets"
@@ -188,14 +198,14 @@ def run(
             raise ValueError(f"{dets_dir}: not the baseline's detections")
         print(f"=== {name}: {detector} detection", flush=True)
         result["detection"][detector] = check_detection(
-            base, name, roots, split, dets_dir, detector, conf
+            base, name, roots, split, dets_dir, detector, conf, only
         )
     sources = [*names, baseline.ORACLE] if (base / name / baseline.ORACLE).is_dir() else names
     for source in sources:
         for label in labels:
             print(f"=== {name}: {source} / {label}", flush=True)
             result["identity"][f"{source} / {label}"] = check_identity(
-                base, name, roots, split, source, label, chunks
+                base, name, roots, split, source, label, chunks, only
             )
     return result
 

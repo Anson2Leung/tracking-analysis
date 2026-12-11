@@ -11,6 +11,9 @@ called as ``factory(**params)`` once and returns the detector::
 
 The built-in ``rfdetr`` detector wraps the ``rfdetr`` package (``--checkpoint`` is a file
 trained by ``trackan.track.baseline.train_rfdetr``), and ``yolo26`` wraps ``ultralytics``.
+The ``rfdetr_team`` detector runs the team's RF-DETR-L the way ``cdc.detect.perframe.detect`` does
+(whole frames at 864 px, batches of 8, scores of 0.1 and up, boxes not clipped); it reads the image
+files itself, with PIL, so the pixels are the team's.
 Any detector can run on overlapping tiles: give ``tile`` (pixels) to :func:`build_detector`.
 
 The built-in ``yolox`` detector uses the Megvii YOLOX package (the one used for training) with
@@ -27,7 +30,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-BUILTIN = ("yolox", "rfdetr", "yolo26")
+BUILTIN = ("yolox", "rfdetr", "yolo26", "rfdetr_team")
 
 
 def parse_value(text: str) -> int | float | bool | str:
@@ -185,6 +188,60 @@ class RfdetrDetector:
         return boxes_from_rfdetr(detections, height, width)
 
 
+class RfdetrTeamDetector:
+    """The team's RF-DETR-L: ``cdc.detect.perframe.train.build_model`` and ``detect.detect_chunk``.
+
+    The checkpoint is a ``.pth`` from ``cdc.detect.perframe.train`` (``perframe_heldout.pth`` or
+    a fold's ``last_ema.pth``). It sees whole frames, predicts with ``threshold=0.0`` in batches
+    of ``batch`` and keeps scores of ``min_score`` or more. Boxes are not clipped, as in the team's
+    npz files; the tracker and the scorer deal with boxes outside the image.
+    """
+
+    wants_paths = True  # write_detections gives image file paths, in batches of ``batch``
+    layout = {"num_classes": 1, "resolution": 864, "positional_encoding_size": 54}
+    patch = 16
+
+    def __init__(
+        self,
+        checkpoint: str,
+        device: str | None = None,
+        min_score: float = 0.1,
+        batch: int = 8,
+        **_,
+    ):
+        try:
+            import rfdetr
+        except ImportError as exc:
+            raise RuntimeError(
+                "rfdetr is not importable. Run in the environment made by "
+                "scripts/setup_detx_env.sh."
+            ) from exc
+        where = {"device": device} if device else {}
+        self.model = rfdetr.RFDETRLarge(pretrain_weights=str(checkpoint), **self.layout, **where)
+        config = self.model.model_config
+        got = (config.num_classes, config.resolution, config.positional_encoding_size)
+        if (*got, config.patch_size) != (*self.layout.values(), self.patch):
+            raise ValueError(f"model layout {got} is not the team's RF-DETR-L layout")
+        self.min_score, self.batch = min_score, batch
+
+    def detect_paths(self, paths) -> list[np.ndarray]:
+        """Image files -> one ``(N, 5)`` ``x1, y1, x2, y2, score`` array per file."""
+        from PIL import Image
+
+        images = []
+        for path in paths:
+            with Image.open(path) as image:
+                images.append(image.convert("RGB"))
+        found = self.model.predict(images, threshold=0.0, include_source_image=False)
+        found = found if isinstance(found, list) else [found]
+        out = []
+        for d in found:
+            keep = np.asarray(d.confidence) >= self.min_score
+            xyxy = np.asarray(d.xyxy, float).reshape((-1, 4))[keep]
+            out.append(np.column_stack([xyxy, np.asarray(d.confidence, float)[keep]]))
+        return out
+
+
 def boxes_from_rfdetr(detections, height: int, width: int) -> np.ndarray:
     """A ``supervision.Detections`` (``xyxy``, ``confidence``) to clipped ``(N, 5)`` boxes."""
     xyxy = np.asarray(getattr(detections, "xyxy", np.empty((0, 4))), dtype=float).reshape((-1, 4))
@@ -300,6 +357,8 @@ def build_detector(spec: str, **params) -> object:
         return YoloxDetector(**params)
     if spec == "rfdetr":
         return RfdetrDetector(**params)
+    if spec == "rfdetr_team":
+        return RfdetrTeamDetector(**params)
     if ":" in spec:
         module_name, _, attr = spec.partition(":")
         try:

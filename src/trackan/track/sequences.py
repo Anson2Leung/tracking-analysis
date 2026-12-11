@@ -60,16 +60,20 @@ def release_chunks(
     limit: int | None = None,
     missing_annotations: str = "skip",
     missing_images: str = "skip",
+    chunk_ids: Sequence[str] | None = None,
 ) -> list[tuple[str, list[Path]]]:
     """Chunk id and ordered frame paths of every chunk in ``split``, read from the manifests.
 
-    ``limit`` keeps only the first N chunks by chunk id (for smoke runs).
+    ``limit`` keeps only the first N chunks by chunk id (for smoke runs); ``chunk_ids`` keeps
+    only those chunks and fails if one of them is not there.
     """
     out: list[tuple[str, list[Path]]] = []
     seen: set[str] = set()
     for root in map(Path, roots):
         for entry in _read_manifest(root)["chunks"]:
-            if entry["split"] != split:
+            if entry["split"] != split or (
+                chunk_ids is not None and entry["chunk_id"] not in chunk_ids
+            ):
                 continue
             if missing_annotations == "skip" and not has_annotations(root, entry):
                 continue  # same chunk set as the scorers, which skip unlabeled chunks
@@ -86,4 +90,6 @@ def release_chunks(
             out.append((chunk_id, paths))
     if not out:
         raise ValueError(f"no chunks in split {split!r} of {', '.join(map(str, roots))}")
+    if chunk_ids is not None and (gone := sorted(set(chunk_ids) - {name for name, _ in out})):
+        raise ValueError(f"chunks not in split {split!r} with labels and images: {', '.join(gone)}")
     return sorted(out)[:limit]
