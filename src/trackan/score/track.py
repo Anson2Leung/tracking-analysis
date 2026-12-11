@@ -149,7 +149,7 @@ def _best_iou(box: tuple, others: np.ndarray | None) -> float:
 def drop_invalid_rows(
     data_dir: Path,
     sizes: dict[str, tuple[float, float]] | None = None,
-    tolerance: float = 0.5,
+    tolerance: float = 0.0,
     gt_files: dict[str, Path] | None = None,
 ) -> dict[str, int]:
     """Remove rows the scoring cannot match and return how many each sequence lost.
@@ -323,7 +323,7 @@ def score(
     missing_annotations: str = "skip",
     min_frames: int = 2,
     missing_images: str = "skip",
-    bounds_tolerance: float | None = 0.5,
+    bounds_tolerance: float | None = 0.0,
 ) -> dict:
     """Score a directory of track files against a release or a prebuilt ground truth.
 
@@ -404,9 +404,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--bounds-tolerance",
         type=float,
-        default=0.5,
+        default=0.0,
         metavar="PX",
-        help="pixels a box may stick out of the image before it is invalid (default 0.5)",
+        help="pixels a box may stick out of the image before it is invalid (default 0: none)",
     )
     parser.add_argument(
         "--no-bounds-check",

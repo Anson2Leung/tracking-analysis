@@ -5,6 +5,8 @@ Percent values except ID switches. Pooled over all chunks (CDC Document 04 scori
 ## comp-extra
 
 Commit `c93ebe4`, baseline v1.
+`oracle` rows are the same trackers on ground-truth boxes.
+Oracle commit `459ad9d`.
 
 | detector | SD at conf 0.5 |
 |---|---|
@@ -21,12 +23,18 @@ Commit `c93ebe4`, baseline v1.
 | yolox / boxmot_bytetrack | 29.85 | 30.68 | -12.31 | 9 |
 | yolox / boxmot_ocsort | 28.56 | 28.83 | -9.77 | 9 |
 | yolox / boxmot_botsort | 28.84 | 29.67 | -7.19 | 6 |
+| oracle / iou | 96.36 | 97.56 | 97.46 | 55 |
+| oracle / boxmot_bytetrack | 97.61 | 85.87 | 95.62 | 4 |
+| oracle / boxmot_ocsort | 97.51 | 97.70 | 96.86 | 25 |
+| oracle / boxmot_botsort | 97.92 | 93.97 | 97.05 | 11 |
 
 Detection checksums: rfdetr `d0a2b2ec1f11`, yolox `cbee052fb412`
 
 ## comp-validate
 
 Commit `c93ebe4`, baseline v1.
+`oracle` rows are the same trackers on ground-truth boxes.
+Oracle commit `459ad9d`.
 
 | detector | SD at conf 0.5 |
 |---|---|
@@ -43,12 +51,18 @@ Commit `c93ebe4`, baseline v1.
 | yolox / boxmot_bytetrack | 27.70 | 26.48 | -15.53 | 2 |
 | yolox / boxmot_ocsort | 25.83 | 23.80 | -4.47 | 1 |
 | yolox / boxmot_botsort | 24.08 | 24.23 | -10.00 | 0 |
+| oracle / iou | 93.83 | 96.48 | 98.94 | 5 |
+| oracle / boxmot_bytetrack | 98.94 | 86.72 | 97.87 | 0 |
+| oracle / boxmot_ocsort | 98.40 | 98.73 | 99.15 | 1 |
+| oracle / boxmot_botsort | 100.00 | 94.80 | 100.00 | 0 |
 
 Detection checksums: rfdetr `686363a4a1e4`, yolox `79e22acba9b7`
 
 ## ft23-validate
 
 Commit `c93ebe4`, baseline v1.
+`oracle` rows are the same trackers on ground-truth boxes.
+Oracle commit `459ad9d`.
 
 | detector | SD at conf 0.5 |
 |---|---|
@@ -65,6 +79,10 @@ Commit `c93ebe4`, baseline v1.
 | yolox / boxmot_bytetrack | 55.71 | 48.30 | 19.47 | 249 |
 | yolox / boxmot_ocsort | 56.30 | 49.04 | 27.32 | 292 |
 | yolox / boxmot_botsort | 58.74 | 50.94 | 29.21 | 162 |
+| oracle / iou | 99.91 | 99.93 | 99.98 | 21 |
+| oracle / boxmot_bytetrack | 99.90 | 93.79 | 99.80 | 0 |
+| oracle / boxmot_ocsort | 99.92 | 99.93 | 99.97 | 7 |
+| oracle / boxmot_botsort | 99.95 | 99.67 | 99.98 | 4 |
 
 Halves by recording (tune: 18 recordings, 249 chunks, 81568 boxes; holdout: 17 recordings, 160 chunks, 51201 boxes).
 
@@ -78,5 +96,9 @@ Halves by recording (tune: 18 recordings, 249 chunks, 81568 boxes; holdout: 17 r
 | yolox / boxmot_bytetrack | 57.09 | 53.26 |
 | yolox / boxmot_ocsort | 58.28 | 52.82 |
 | yolox / boxmot_botsort | 60.58 | 55.52 |
+| oracle / iou | 99.88 | 99.96 |
+| oracle / boxmot_bytetrack | 99.92 | 99.87 |
+| oracle / boxmot_ocsort | 99.89 | 99.96 |
+| oracle / boxmot_botsort | 99.92 | 99.99 |
 
 Detection checksums: rfdetr `97bb891fb1f8`, yolox `17b4d79d6a5a`

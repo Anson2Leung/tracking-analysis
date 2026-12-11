@@ -36,7 +36,7 @@ from scipy.optimize import linear_sum_assignment
 from trackan.data.mot import read_rows
 from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 
-BOUNDS_TOLERANCE = 0.5  # pixels a box may stick out of the image (rounding), see mask_outside
+BOUNDS_TOLERANCE = 0.0  # pixels a box may stick out of the image; Document 04 allows none
 THRESHOLDS = tuple(round(0.50 + 0.05 * i, 2) for i in range(8))  # 0.50 ... 0.85
 CONF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05 ... 0.95
 
@@ -68,7 +68,7 @@ def mask_outside(det: np.ndarray, width: float, height: float, tolerance: float)
 
     CDC Document 04 treats a box outside the permitted image bounds as invalid: it cannot
     match a fish and counts as a false positive. ``det`` rows are ``x1, y1, x2, y2, ...`` and
-    are changed in place; ``tolerance`` pixels of overshoot are allowed.
+    are changed in place; ``tolerance`` pixels of overshoot are allowed (default none).
     """
     outside = (
         (det[:, 0] < -tolerance)

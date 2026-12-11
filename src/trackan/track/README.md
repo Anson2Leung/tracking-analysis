@@ -202,6 +202,33 @@ compared across frames, so it scores both the boxes and the track IDs.
   `best_ckpt.pth`, so scores on it are slightly optimistic; this release has no
   separate test split.
 
+### Scoring check against the team's Document 04 scorer
+
+The organizers publish no scorer, so the reference is CDC Document 04 and the team's reading of it,
+`cdc.score.doc04` in CDC-Challenge-2026 (copied unmodified to `trackan/score/doc04_reference.py`,
+commit `b7f4b10`). Both implement the same rules: eight IoU thresholds, one-to-one matching (most
+matches, then largest IoU sum), counts pooled over frames, identity matching over the whole
+sequence at IoU 0.5, counts pooled over sequences. What differs:
+
+- **Image bounds.** A box is invalid, and a false positive, if it sticks out of the image at all, as
+  in the team's scorer. Earlier runs and the frozen v1 scores allowed 0.5 px; `--bounds-tolerance 0.5`
+  restores that. Tracker boxes are clipped to the image, so only detections can be affected.
+- **Exactly 0.5.** TrackEval counts a pair as a match for IDF1 when IoU `>= 0.5 - eps`; the team's
+  scorer compares with 0.5 exactly. A pair whose IoU is 0.5 on paper but 0.49999999999999994 in
+  floating point is a match for us only. Real boxes almost never sit on the threshold.
+- **Short or empty chunks.** Our tracking score leaves out chunks under 2 frames or without boxes
+  (the competition extra chunks have 1 to 14 frames, Document 04 sequences have at least 30), so
+  predictions in them are not counted as identity false positives. The cross-check lists how many.
+- **Detection cut-off.** Our detection score uses a confidence cut-off (0.5); the team's scorer
+  scores the boxes as submitted.
+- HOTA, MOTA and DetA come from TrackEval and are not part of the official score.
+
+Tests: `tests/test_doc04_parity.py` compares both scorers on random boxes with repeated ids, boxes
+outside the image, empty and non-finite boxes. On Koa, `sbatch scripts/crosscheck_doc04.slurm` runs
+both on the saved detections and tracks of the frozen baseline (CPU only) and writes
+`$SCRATCH/runs/crosscheck/<baseline>/<split>/crosscheck.md` with SD and pooled IDF1 from ours, the
+reference and the frozen file, and every chunk whose counts differ.
+
 ### End to end with the baseline detector on Koa
 
     SCRATCH=/home/ansonl32/koa_scratch
