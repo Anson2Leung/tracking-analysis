@@ -609,6 +609,19 @@ to run it on a baseline v2.
 The rule was to train a fish re-ID model only if wrong identity reached 33%, so none is trained.
 Boxes under 32x32 px are 35% of fish boxes but 66 to 71% of the fish with no detection.
 
+#### Why the detectors miss fish
+
+`sbatch scripts/diagnose.slurm` (CPU) runs `trackan.score.diagnose` on the baseline's saved
+detections (FishTrack23 tune half and the competition `extra` chunks; the `report` split is
+refused). It prints recall by confidence floor (0.05 to 0.5), IoU threshold (0.1 to 0.75) and fish
+size, the median size of the best box relative to the label, recall for hand-labeled against
+interpolated labels (when `annotations.json` has the `interpolated` flag), and the boxes that match
+no fish by confidence and size. Read it as: recall at floor 0.05 far above floor 0.5 means the
+fish are found but scored low; recall that jumps at IoU 0.3 means misplaced boxes or loose labels;
+a gap between hand-labeled and interpolated labels means label drift; near-zero recall under
+32x32 even with every box means scale. `GALLERY=40` (default, FishTrack23 only) saves crops of the
+most confident false boxes and of missed fish under `$SCRATCH/runs/diagnose/<baseline>/ft23-validate/gallery`.
+
 #### YOLO26-X and RF-DETR-L
 
 The weight paths are under [Where things are on Koa](#where-things-are-on-koa). Make their
