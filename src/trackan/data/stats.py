@@ -281,7 +281,10 @@ def write_report(roots: list[str | Path], out: str | Path) -> Path:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     start = time.perf_counter()
-    chunks = [c for c in load_release(roots) if c.split in ("train", "validate")]
+    loaded = load_release(
+        roots, missing_annotations="skip", missing_images="skip"
+    )  # unlabeled chunks
+    chunks = [c for c in loaded if c.split in ("train", "validate")]
     arrays = arrays_of(chunks)
     body = counts_section(chunks, manifest_split_counts(roots))
     body += sizes_section(chunks, arrays) + motion_section(chunks, arrays)
