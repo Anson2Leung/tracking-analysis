@@ -562,12 +562,25 @@ using all of FishTrack23.
 
 `trackan.score.errors` reads the baseline's saved BoT-SORT tracks, for each detector and for the
 oracle, on the `tune` half only. It splits the lost identity matches into wrong identity, no track
-box, weak detection and no detection, and flags each ID switch (detection gap, overlap, annotation
+box, weak detection, box nearby (a badly placed one) and nothing there, and flags each ID switch (detection gap, overlap, annotation
 gap, old ID on a false box), also by fish size. On Koa, from the repository root:
 
     sbatch scripts/error_analysis.slurm      # adds the oracle baselines first; CPU only
 
-The report is `$SCRATCH/runs/errors/botsort-ft23-tune/errors.md`.
+The report is `$SCRATCH/runs/errors/botsort-ft23-tune/errors.md`. The script's header shows how
+to run it on a baseline v2.
+
+**Result on baseline v1** (249 tune chunks, before "no detection" was split in two):
+
+| | RF-DETR Small | YOLOX-S | oracle |
+|---|---|---|---|
+| IDF1 | 60.04 | 60.58 | 99.92 |
+| ID switches | 68 | 103 | 3 |
+| wrong identity, share of lost matches | 4% | 4% | 81% of 75 |
+| no or weak detection, share of lost matches | 90% | 91% | 0% |
+
+The rule was to train a fish re-ID model only if wrong identity reached 33%, so none is trained.
+Boxes under 32x32 px are 35% of fish boxes but 66 to 71% of the fish with no detection.
 
 #### YOLO26-X and RF-DETR-L
 

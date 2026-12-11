@@ -49,9 +49,17 @@ def test_lost_matches_by_detection_state():
     tracks = _rows({7: A}, {}, {}, {})
     detections = _rows({0: A}, {0: A}, {0: (A, 0.2)}, {0: (A, 0.05)})
     result = _run(chunk, tracks, detections)
-    assert result["lost"] == {"no track box": 1, "weak detection": 1, "no detection": 1}
+    assert result["lost"] == {"no track box": 1, "weak detection": 1, "nothing there": 1}
     assert result["fish"] == {"boxes": 4, "identity matched": 1}
     assert "switch" not in result
+
+
+def test_badly_placed_box_is_told_apart_from_nothing():
+    shifted = (22, 10, 20, 20)  # IoU 0.25 with A
+    chunk = _chunk({1: A}, {1: A, 2: shifted})
+    # frame 1: only a misplaced box; frame 2: the one box nearby belongs to fish 2
+    result = _run(chunk, {}, _rows({0: shifted}, {0: shifted}))
+    assert result["lost"] == {"box nearby": 1, "nothing there": 1, "no track box": 1}
 
 
 def test_switch_after_missed_frames():
@@ -60,7 +68,7 @@ def test_switch_after_missed_frames():
     detections = _rows({0: A}, {0: A}, {}, {0: A}, {0: A})
     result = _run(chunk, tracks, detections)
     assert result["switch"] == {"total": 1, "detection gap": 1}
-    assert result["lost"] == {"wrong identity": 2, "no detection": 1}
+    assert result["lost"] == {"wrong identity": 2, "nothing there": 1}
     assert result["false"] == {"on a fish, wrong identity": 2}
 
 

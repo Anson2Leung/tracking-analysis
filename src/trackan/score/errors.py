@@ -9,7 +9,8 @@ holdout chunks are not loaded. Boxes match at IoU 0.5.
 
 * Every fish box not credited by IDF1's identity matching is one of: ``wrong identity`` (a track
   box is on it), ``no track box`` (a detection of confidence 0.3 or more, but no track),
-  ``weak detection`` (only 0.1 to 0.3) or ``no detection``.
+  ``weak detection`` (only 0.1 to 0.3), ``box nearby`` (no detection matches it, but one that
+  matches no fish overlaps it at IoU 0.1 or more) or ``nothing there``.
 * Every ID switch (CLEAR matching, as scored) is flagged with what happened since the fish was
   last matched. Flags can combine and show what coincides with a switch, not what caused it.
 """
@@ -33,9 +34,10 @@ from trackan.score.track import COMBINED
 
 MATCH = 0.5 - np.finfo(float).eps  # as TrackEval compares
 LOW, HIGH = 0.1, 0.3  # BoT-SORT's low and high thresholds in the baseline
+NEARBY = 0.1  # a detection this close to an undetected fish is a badly placed box
 OVERLAPS = (0.1, 0.2, 0.3)
 
-LOST = ("wrong identity", "no track box", "weak detection", "no detection")
+LOST = ("wrong identity", "no track box", "weak detection", "box nearby", "nothing there")
 FALSE = ("on a fish, wrong identity", "matching no fish")
 FLAGS = (
     "detection gap",
@@ -150,17 +152,24 @@ def analyse_chunk(chunk, tracks: dict, detections: dict | None, counts: Counts) 
         det_boxes, conf = dets[n]
         det_sim = iou(boxes, det_boxes)
         strong = np.nonzero(conf >= HIGH)[0]
-        covered = {r for r, _ in pairs(det_sim[:, strong])}
+        matched = pairs(det_sim[:, strong])
+        covered = {r for r, _ in matched}
         rest = [r for r in range(len(ids)) if r not in covered]
         weak = np.nonzero((conf >= LOW) & (conf < HIGH))[0]
-        faint = {rest[r] for r, _ in pairs(det_sim[np.ix_(rest, weak)])}
+        found_weakly = pairs(det_sim[np.ix_(rest, weak)])
+        faint = {rest[r] for r, _ in found_weakly}
+        taken = {strong[c] for _, c in matched} | {weak[c] for _, c in found_weakly}
+        spare = [c for c in np.nonzero(conf >= LOW)[0] if c not in taken]
+        near = (det_sim[:, spare] >= NEARBY).any(axis=1)
         for r in lost:
             kind = kinds.get(r) or (
                 "no track box"
                 if r in covered
                 else "weak detection"
                 if r in faint
-                else "no detection"
+                else "box nearby"
+                if near[r]
+                else "nothing there"
             )
             counts.add("lost", kind, boxes[r], height)
 

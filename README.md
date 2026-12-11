@@ -9,15 +9,17 @@ Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
 
-## Status (2026-12-09)
+## Status (2026-12-10)
 
 - Baseline v1 is frozen ([table](baselines/v1/BASELINE.md)). To beat: BoT-SORT, FishTrack23
   holdout pooled IDF1 56.9 (RF-DETR) and 55.5 (YOLOX).
 - Re-ID experiment E0 (a person model in BoT-SORT) made it worse.
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes). The
   committed v1 table does not have them yet.
-- Next: run the identity error analysis (`scripts/error_analysis.slurm`), then decide whether to
-  train a fish re-ID model.
+- Error analysis (tune half): detection is the limit. BoT-SORT scores IDF1 99.9 on ground-truth
+  boxes against about 60 on detections, and "wrong identity" is only 4% of lost matches, so no
+  fish re-ID model will be trained.
+- Next: see whether YOLO26-X and RF-DETR-L miss fewer fish, especially small ones.
 - YOLO26-X and two RF-DETR-L checkpoints can be run with `scripts/detect_x.slurm` (not yet run;
   results will be baseline v2, FishTrack23 only). Weight and data paths:
   [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).

@@ -9,25 +9,33 @@
 
 # Adds the oracle (ground-truth boxes) results to the frozen baseline, then counts where BoT-SORT
 # loses identities on the FishTrack23 tune half. No GPU. From the repository root:
-#   sbatch scripts/error_analysis.slurm
+#   sbatch scripts/error_analysis.slurm                     # baseline v1
+# For a baseline v2 made by scripts/detect_x.slurm (here the seed0/heldout selection):
+#   B=$SCRATCH/runs/baseline-v2-seed0_heldout
+#   BASE=$B CONFIG=$B/config.json DETS=$SCRATCH/runs/ft23-validate-x sbatch scripts/error_analysis.slurm
 # Finished oracle results are kept, so a stopped job can be submitted again.
 # Do not `git pull` while the job runs: it reads the code from the repository.
 #
-# Settings (environment variables): SCRATCH, PYTHON_BIN.
+# Settings (environment variables): SCRATCH, PYTHON_BIN, BASE, CONFIG, DETS, OUT.
 
 set -Eeuo pipefail
 
 SCRATCH="${SCRATCH:-/home/ansonl32/koa_scratch}"
 PYTHON_BIN="${PYTHON_BIN:-$SCRATCH/fishtrack23-env/bin/python}"
-BASE="$SCRATCH/runs/baseline-v1"
+V1="$SCRATCH/runs/baseline-v1"
+BASE="${BASE:-$V1}"
+CONFIG="${CONFIG:-baselines/v1/config.json}"
 FT23="$SCRATCH/fishtrack23_clean/data/shard_4"
 COMP="$SCRATCH/Competition_Dataset"
-DETS="$SCRATCH/runs/ft23-validate-e10"
-OUT="$SCRATCH/runs/errors/botsort-ft23-tune"
+DETS="${DETS:-$SCRATCH/runs/ft23-validate-e10}"
+suffix=""
+[[ "$BASE" == "$V1" ]] || suffix="-$(basename "$BASE")"
+OUT="${OUT:-$SCRATCH/runs/errors/botsort-ft23-tune$suffix}"
 
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 [[ -f baselines/v1/config.json ]] || { echo "ERROR: submit from the repository root" >&2; exit 1; }
-for dir in "$BASE" "$DETS" "$FT23" "$COMP"; do
+[[ -f "$CONFIG" ]] || { echo "ERROR: missing $CONFIG" >&2; exit 1; }
+for dir in "$BASE" "$DETS" "$FT23"; do
   [[ -d "$dir" ]] || { echo "ERROR: missing folder $dir" >&2; exit 1; }
 done
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
@@ -39,11 +47,13 @@ oracle() {  # <split name> <release root>
 }
 echo "=== oracle results for every frozen split"
 oracle ft23-validate "$FT23"
-oracle comp-extra "$COMP"
-oracle comp-validate "$COMP"
-"$PYTHON_BIN" -m trackan.score.baseline table --base "$BASE" --out "$BASE/BASELINE.md"
+for split in comp-extra comp-validate; do  # baseline v2 has no competition splits
+  [[ ! -f "$BASE/$split/manifest.json" ]] || oracle "$split" "$COMP"
+done
+"$PYTHON_BIN" -m trackan.score.baseline table --config "$CONFIG" --base "$BASE" \
+  --out "$BASE/BASELINE.md"
 
 echo "=== error analysis"
-"$PYTHON_BIN" -m trackan.score.errors --base "$BASE" --name ft23-validate \
+"$PYTHON_BIN" -m trackan.score.errors --config "$CONFIG" --base "$BASE" --name ft23-validate \
   --release-root "$FT23" --dets-run "$DETS" --out "$OUT"
 echo "Done. Report: $OUT/errors.md. Baseline table with oracle rows: $BASE/BASELINE.md"
