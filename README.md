@@ -9,7 +9,7 @@ Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
 
-## Status (2026-12-11)
+## Status (2026-12-12)
 
 - Baselines v1 (FishTrack23 and competition, [table](baselines/v1/BASELINE.md)) and v2 (larger
   detectors, FishTrack23 only, [table](baselines/v2/BASELINE.md)) are frozen. To beat: BoT-SORT,
@@ -31,11 +31,15 @@ renamed from `cdc` to `trackan`.
   images, 0507 had 20 of 40. The new copy (release wave_003_cropped_r1, in
   `/home/ansonl32/koa_scratch/CDC`, linked as `Competition_Dataset`) has every train and validate image,
   and 0306 and 0507 are labeled and complete (1,936 jpgs under train and validate against 1,927
-  manifest frames; the 9 extra are unexplained). Every competition number in the reports and in baseline
-  v1 was measured on the old copy. To redo on the new copy, in this order: `trackan.data.stats`,
-  `scripts/reproduce_team.slurm` (baseline v3), then re-detect and rescore the v1 competition splits.
-- Not run yet: the reproduction of the team's held-out numbers and baseline v3, and the real-model
-  stages of `scripts/compare_team_koa.slurm` (that one needs the team's own `perframe_heldout.pth`).
+  manifest frames; the 9 extra are unexplained). Baseline v1's competition numbers are from the old
+  copy; baseline v3 is from the new one. Still to redo on the new copy: re-detect and rescore the v1
+  competition splits.
+- Held-out chunks 0306 and 0507 (`scripts/reproduce_team.slurm`, baseline v3, commit 444f36e): YOLO26-X
+  with the team's ByteTrack gives detection F1 0.960 (mean of 3 seeds) against the team's published
+  0.961. Seed 0 scores IDF1 95.1-98.6 across five trackers (oracle 99.4-100); the RF-DETR-L
+  `base_last`/`comp_last` files score 63-72, cause not yet tested.
+- Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
+  `perframe_heldout.pth`, which we do not have).
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
 - Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
