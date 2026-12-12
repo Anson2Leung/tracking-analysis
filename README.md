@@ -26,8 +26,16 @@ renamed from `cdc` to `trackan`.
   tune half), 27% of boxes at confidence 0.5 or more match no label (crops show many are unlabeled
   fish), and interpolated labels are found almost as often as hand labels (68.7% against 71.9%).
   On competition extra the best boxes are 1.2-1.3 times the label size.
-- Not run yet: the reproduction of the team's held-out numbers and baseline v3
-  (`scripts/reproduce_team.slurm`), and the real-model stages of `scripts/compare_team_koa.slurm`.
+- **Two copies of the competition data.** The old copy (`Competition_Dataset_old`) has image files for
+  about half of the frames (796 train, 170 validate, 547 extra); chunk 0306 had no labels and 15 of 31
+  images, 0507 had 20 of 40. The new copy (release wave_003_cropped_r1, in
+  `/home/ansonl32/koa_scratch/CDC`, linked as `Competition_Dataset`) has every train and validate image,
+  and 0306 and 0507 are labeled and complete (1,936 jpgs under train and validate against 1,927
+  manifest frames; the 9 extra are unexplained). Every competition number in the reports and in baseline
+  v1 was measured on the old copy. To redo on the new copy, in this order: `trackan.data.stats`,
+  `scripts/reproduce_team.slurm` (baseline v3), then re-detect and rescore the v1 competition splits.
+- Not run yet: the reproduction of the team's held-out numbers and baseline v3, and the real-model
+  stages of `scripts/compare_team_koa.slurm` (that one needs the team's own `perframe_heldout.pth`).
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
 - Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
