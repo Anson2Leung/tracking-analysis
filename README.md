@@ -9,20 +9,27 @@ Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
 
-## Status (2026-12-10)
+## Status (2026-12-11)
 
-- Baseline v1 is frozen ([table](baselines/v1/BASELINE.md)). To beat: BoT-SORT, FishTrack23
-  holdout pooled IDF1 56.9 (RF-DETR) and 55.5 (YOLOX).
-- Re-ID experiment E0 (a person model in BoT-SORT) made it worse.
-- Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes). The
-  committed v1 table does not have them yet.
-- Error analysis (tune half): detection is the limit. BoT-SORT scores IDF1 99.9 on ground-truth
-  boxes against about 60 on detections, and "wrong identity" is only 4% of lost matches, so no
-  fish re-ID model will be trained.
-- Next: see whether YOLO26-X and RF-DETR-L miss fewer fish, especially small ones.
-- YOLO26-X and two RF-DETR-L checkpoints can be run with `scripts/detect_x.slurm` (not yet run;
-  results will be baseline v2, FishTrack23 only). Weight and data paths:
-  [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
+- Baselines v1 (FishTrack23 and competition, [table](baselines/v1/BASELINE.md)) and v2 (larger
+  detectors, FishTrack23 only, [table](baselines/v2/BASELINE.md)) are frozen. To beat: BoT-SORT,
+  FishTrack23 holdout pooled IDF1 56.9 (RF-DETR Small) and 55.5 (YOLOX-S).
+- Our scorers equal the team's `doc04.py` on every chunk of v1 and v2 (`scripts/crosscheck_doc04.slurm`
+  ran on all three splits; the stored scores did not change).
+- Detection, not tracking, is the limit: BoT-SORT scores IDF1 99.9 on ground-truth boxes against about
+  60 on detections, and "wrong identity" is only 4% of lost matches. A person re-ID model in BoT-SORT
+  made it worse, so no fish re-ID model will be trained.
+- The team's setup (RF-DETR-L at 864 px, YOLO26-X, their ByteTrack) is rebuilt as a separate
+  pipeline, and six stages of it are identical to the team's code (`trackan.score.compare_team`).
+- Detection diagnosis (`scripts/diagnose.slurm`, baseline v1): small fish are the main loss
+  (RF-DETR Small finds 37% of fish under 32x32 px against 85-90% of larger ones on the FishTrack23
+  tune half), 27% of boxes at confidence 0.5 or more match no label (crops show many are unlabeled
+  fish), and interpolated labels are found almost as often as hand labels (68.7% against 71.9%).
+  On competition extra the best boxes are 1.2-1.3 times the label size.
+- Not run yet: the reproduction of the team's held-out numbers and baseline v3
+  (`scripts/reproduce_team.slurm`), and the real-model stages of `scripts/compare_team_koa.slurm`.
+- Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
+- Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
 ## Setup
 
@@ -31,7 +38,9 @@ Install uv (https://docs.astral.sh/uv/), then from the repo root:
     uv sync                    # light install: data, tracking, scoring, tests
     uv sync --extra detect     # GPU machines: adds torch, rfdetr
 
-Python 3.11 is pinned in .python-version, and uv.lock pins every package.
+Python 3.11 is pinned in .python-version, and uv.lock pins every package. Without uv, use
+`pip install -r requirements.txt` (light) or `requirements-detect.txt` (adds torch and rfdetr);
+both are exported from uv.lock (`uv export --no-hashes --no-emit-project [--extra detect]`).
 
 ## Data
 

@@ -1,7 +1,7 @@
 {
  "version": "v3",
  "score_cut": 0.65,
- "detectors": ["rfdetr_l_team", "yolo26x_seed0_heldout"],
+ "detectors": ["rfdetr_l_base", "rfdetr_l_comp", "yolo26x_seed0_heldout"],
  "trackers": {
   "team_bytetrack": {"spec": "trackan.track.team_bytetrack:factory", "args": ["--tracker-param", "threshold=0.65"]},
   "iou": {"spec": "iou", "args": ["--min-score", "0.65"]},
