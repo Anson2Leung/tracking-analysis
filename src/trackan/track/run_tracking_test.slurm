@@ -70,7 +70,7 @@ set -Eeuo pipefail
 #                    $CONF_FROM_DIR/<detector>/detection_score.json (needs --sweep-conf there),
 #                    instead of DET_CONF. Choose it on validation, then score other splits with it.
 #   NO_BOUNDS_CHECK  1 = do not treat boxes outside the image as invalid (Document 04 does; the
-#                    default counts them as false positives, with 0.5 px of tolerance)
+#                    default counts them as false positives, with no tolerance)
 #   SKIP_DETECTION_SCORE  1 = leave out the detection score in the score stage (tracker-only runs
 #                    on saved detections; the detection score does not depend on the tracker)
 #   DETECT_ARGS      extra arguments for trackan.track.write_detections, for example "--conf 0.05"

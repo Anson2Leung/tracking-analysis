@@ -57,9 +57,16 @@ def detect_sequence(
     reader: Callable[[Path], np.ndarray] = read_image,
 ) -> list[tuple[int, float, float, float, float, float]]:
     """Detect every frame (numbered from 1) and return ``(frame, x, y, w, h, conf)`` rows."""
+    if getattr(detector, "wants_paths", False):  # reads the files itself, in batches
+        step = max(1, int(getattr(detector, "batch", 1)))
+        per_frame = []
+        for start in range(0, len(paths), step):
+            per_frame += detector.detect_paths(list(paths[start : start + step]))
+    else:
+        per_frame = [detector.detect(reader(path)) for path in paths]
     rows = []
-    for frame, path in enumerate(paths, start=1):
-        boxes = np.asarray(detector.detect(reader(path)), dtype=float).reshape((-1, 5))
+    for frame, boxes in enumerate(per_frame, start=1):
+        boxes = np.asarray(boxes, dtype=float).reshape((-1, 5))
         rows += [
             (frame, x1, y1, x2 - x1, y2 - y1, score) for x1, y1, x2, y2, score in boxes.tolist()
         ]
@@ -149,15 +156,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--out", required=True, type=Path, help="directory for det files")
     add_missing_annotations_argument(parser)
     parser.add_argument(
+        "--chunks",
+        nargs="+",
+        metavar="ID",
+        help="only these chunks (default: every chunk of the split)",
+    )
+    parser.add_argument(
         "--max-sequences",
         type=int,
         help="only the first N chunks by id (smoke runs; give the same N to run_tracker and score)",
     )
     parser.add_argument(
-        "--detector", default="yolox", help="yolox, rfdetr or package.module:factory"
+        "--detector",
+        default="yolox",
+        help="yolox, rfdetr, rfdetr_team, yolo26 or package.module:factory",
     )
     parser.add_argument("--exp-file", help="yolox: experiment file")
-    parser.add_argument("--checkpoint", help="yolox or rfdetr: trained checkpoint (.pth)")
+    parser.add_argument("--checkpoint", help="yolox, rfdetr or yolo26: trained checkpoint")
     parser.add_argument("--device", help="torch device, for example cuda:0")
     parser.add_argument(
         "--conf", type=float, help="confidence floor (yolox default: exp; rfdetr default: 0.05)"
@@ -191,8 +206,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             params[key] = getattr(args, key)
     if args.detector == "yolox" and not (params.get("exp_file") and params.get("checkpoint")):
         parser.error("the yolox detector needs --exp-file and --checkpoint")
-    if args.detector == "rfdetr" and not params.get("checkpoint"):
-        parser.error("the rfdetr detector needs --checkpoint")
+    if args.detector in ("rfdetr", "rfdetr_team", "yolo26") and not params.get("checkpoint"):
+        parser.error(f"the {args.detector} detector needs --checkpoint")
 
     try:
         sequences = (
@@ -202,6 +217,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 args.max_sequences,
                 args.missing_annotations,
                 args.missing_images,
+                args.chunks,
             )
             if args.release_root
             else [(name, image_paths(folder)) for name, folder in args.sequence]

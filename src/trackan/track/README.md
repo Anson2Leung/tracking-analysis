@@ -202,6 +202,33 @@ compared across frames, so it scores both the boxes and the track IDs.
   `best_ckpt.pth`, so scores on it are slightly optimistic; this release has no
   separate test split.
 
+### Scoring check against the team's Document 04 scorer
+
+The organizers publish no scorer, so the reference is CDC Document 04 and the team's reading of it,
+`cdc.score.doc04` in CDC-Challenge-2026 (copied unmodified to `trackan/score/doc04_reference.py`,
+commit `b7f4b10`). Both implement the same rules: eight IoU thresholds, one-to-one matching (most
+matches, then largest IoU sum), counts pooled over frames, identity matching over the whole
+sequence at IoU 0.5, counts pooled over sequences. What differs:
+
+- **Image bounds.** A box is invalid, and a false positive, if it sticks out of the image at all, as
+  in the team's scorer. Earlier runs and the frozen v1 scores allowed 0.5 px; `--bounds-tolerance 0.5`
+  restores that. Tracker boxes are clipped to the image, so only detections can be affected.
+- **Exactly 0.5.** TrackEval counts a pair as a match for IDF1 when IoU `>= 0.5 - eps`; the team's
+  scorer compares with 0.5 exactly. A pair whose IoU is 0.5 on paper but 0.49999999999999994 in
+  floating point is a match for us only. Real boxes almost never sit on the threshold.
+- **Short or empty chunks.** Our tracking score leaves out chunks under 2 frames or without boxes
+  (the competition extra chunks have 1 to 14 frames, Document 04 sequences have at least 30), so
+  predictions in them are not counted as identity false positives. The cross-check lists how many.
+- **Detection cut-off.** Our detection score uses a confidence cut-off (0.5); the team's scorer
+  scores the boxes as submitted.
+- HOTA, MOTA and DetA come from TrackEval and are not part of the official score.
+
+Tests: `tests/test_doc04_parity.py` compares both scorers on random boxes with repeated ids, boxes
+outside the image, empty and non-finite boxes. On Koa, `sbatch scripts/crosscheck_doc04.slurm` runs
+both on the saved detections and tracks of the frozen baseline (CPU only) and writes
+`$SCRATCH/runs/crosscheck/<baseline>/<split>/crosscheck.md` with SD and pooled IDF1 from ours, the
+reference and the frozen file, and every chunk whose counts differ.
+
 ### End to end with the baseline detector on Koa
 
     SCRATCH=/home/ansonl32/koa_scratch
@@ -537,13 +564,20 @@ stopped job can be restarted):
     python -m trackan.score.baseline freeze --name comp-extra --release-root $ROOT       --dets-run $SCRATCH/runs/comp-extra-e10 --base $SCRATCH/runs/baseline-v1
     python -m trackan.score.baseline table --base $SCRATCH/runs/baseline-v1 --out BASELINE.md
 
+Every frozen split also holds `oracle` results, the same trackers on ground-truth boxes, which
+show what the tracker loses when detection is perfect. `freeze` makes them; for a split frozen
+before they existed, add them without touching its other results:
+
+    python -m trackan.score.baseline oracle --name comp-extra --release-root $ROOT       --base $SCRATCH/runs/baseline-v1
+
 Then test a tracker against it, on the same detections and scoring:
 
     python -m trackan.score.compare --base $SCRATCH/runs/baseline-v1 --name comp-extra       --release-root $ROOT --dets-run $SCRATCH/runs/comp-extra-e10       --tracker my.module:factory --out $SCRATCH/runs/compare/mine-extra
 
 Your tracker gets only boxes with confidence 0.3 or more unless you pass `--no-score-filter`.
 `comparison.md` gives the pooled IDF1 difference to each baseline with a 95% interval from
-resampling recordings, and a verdict (none with fewer than 10 recordings).
+resampling recordings, and a verdict (none with fewer than 10 recordings). It always runs your
+tracker on ground-truth boxes too and reports that as the `oracle` section.
 
 `ft23-validate` is split by recording into a `tune` and a `holdout` half (fixed by a hash of the
 recording id). Tune on `tune`, and read `holdout` sparingly: only it gives a verdict. Do not train
@@ -551,9 +585,138 @@ a tracker on the holdout recordings. `comp-extra` has too few recordings for a v
 see whether a gain also shows on competition footage. The baseline's own settings were chosen
 using all of FishTrack23.
 
+#### Where identities are lost
+
+`trackan.score.errors` reads the baseline's saved BoT-SORT tracks, for each detector and for the
+oracle, on the `tune` half only. It splits the lost identity matches into wrong identity, no track
+box, weak detection, box nearby (a badly placed one) and nothing there, and flags each ID switch (detection gap, overlap, annotation
+gap, old ID on a false box), also by fish size. On Koa, from the repository root:
+
+    sbatch scripts/error_analysis.slurm      # adds the oracle baselines first; CPU only
+
+The report is `$SCRATCH/runs/errors/botsort-ft23-tune/errors.md`. The script's header shows how
+to run it on a baseline v2.
+
+**Result on baseline v1** (249 tune chunks, before "no detection" was split in two):
+
+| | RF-DETR Small | YOLOX-S | oracle |
+|---|---|---|---|
+| IDF1 | 60.04 | 60.58 | 99.92 |
+| ID switches | 68 | 103 | 3 |
+| wrong identity, share of lost matches | 4% | 4% | 81% of 75 |
+| no or weak detection, share of lost matches | 90% | 91% | 0% |
+
+The rule was to train a fish re-ID model only if wrong identity reached 33%, so none is trained.
+Boxes under 32x32 px are 35% of fish boxes but 66 to 71% of the fish with no detection.
+
+#### Why the detectors miss fish
+
+`sbatch scripts/diagnose.slurm` (CPU) runs `trackan.score.diagnose` on the baseline's saved
+detections (FishTrack23 tune half and the competition `extra` chunks; the `report` split is
+refused). It prints recall by confidence floor (0.05 to 0.5), IoU threshold (0.1 to 0.75) and fish
+size, the median size of the best box relative to the label, recall for hand-labeled against
+interpolated labels (when `annotations.json` has the `interpolated` flag), and the boxes that match
+no fish by confidence and size. Read it as: recall at floor 0.05 far above floor 0.5 means the
+fish are found but scored low; recall that jumps at IoU 0.3 means misplaced boxes or loose labels;
+a gap between hand-labeled and interpolated labels means label drift; near-zero recall under
+32x32 even with every box means scale. `GALLERY=40` (default, FishTrack23 only) saves crops of the
+most confident false boxes and of missed fish under `$SCRATCH/runs/diagnose/<baseline>/ft23-validate/gallery`.
+
+#### Running the team's models and tracker as the team does
+
+The team's repository (`CDC-Challenge-2026`) runs its models like this, and
+`sbatch scripts/reproduce_team.slurm` does the same here, then checks the result against the
+numbers the team publishes (it needs the team's `perframe_heldout.pth`, `RFDETR_TEAM=...`):
+
+| | team | here |
+|---|---|---|
+| Chunks | competition validate: 6 tune chunks in 3 folds, held out 0306 and 0507; a model is scored only on chunks it was not trained on | `--chunks 0306 0507` (any chunk list works in `write_detections`, `run_tracker`, `score.track`, `score.detect` and in a baseline split's `"chunks"`) |
+| RF-DETR-L | `RFDETRLarge`, 864 px, whole frame, batches of 8, scores 0.1 and up, PIL RGB, boxes not clipped | `--detector rfdetr_team --checkpoint perframe_heldout.pth` |
+| YOLO26-X | one-to-many head with NMS, 960 px, iou 0.7, `max_det` 300, floor 0.01 | `--detector yolo26 --test-size 960 --conf 0.01` |
+| Tracker | supervision 0.30.6 ByteTrack, defaults, activation threshold nested over 0.30 to 0.70 (held out: 0.65), a fresh tracker per chunk | `--tracker trackan.track.team_bytetrack:factory --tracker-param threshold=0.65` (code in `track/sv_bytetrack`, copied from the team) |
+| Score | detection F1 of the tracked boxes and pooled IDF1 with `cdc.score.doc04` | `python -m trackan.score.reproduce`: the same, from the team's scorer and from ours |
+
+**Is our pipeline the team's?** `python -m trackan.score.compare_team --team-src TEAM/src ...` imports
+the team's own functions (an export of `CDC-Challenge-2026` `main`, `git archive origin/main src/cdc`)
+and runs them next to ours on the same inputs. On the public demo release and on a made-up release
+with edge cases (boxes sticking out, gaps, weak boxes), checked 2026-12-11 against `main` at
+`f35fe92`:
+
+| Stage | Result |
+|---|---|
+| 1 ByteTrack: ids and boxes after clean-up, thresholds 0.30 to 0.70 | identical (difference 0) |
+| 2 gap filling | identical |
+| 3 box clean-up (2000 boxes in, across and outside the image) | identical |
+| 4 tracking score: the team's `score_tracking`, the team scorer copy, our scorers | identical |
+| 5 detector post-processing with a stand-in model (floor 0.1, batch 8, box order) | identical |
+| 6 settings (tracker defaults, model layout 864/54/16, floor 0.1, thresholds) | identical |
+| 7, 8 the real RF-DETR-L model, and end to end | not yet run: `sbatch scripts/compare_team_koa.slurm` |
+
+`tests/test_compare_team.py` runs the same check (set `CDC_TEAM_SRC`) and also fails when our
+tracker is changed. Until stages 7 and 8 have run on Koa, only the code around the model is
+confirmed to match, not the model's outputs. YOLO26-X has no team command on `main`, so it is
+compared only through the published numbers.
+
+Published numbers: RF-DETR-L held out, detection F1 0.943 and IDF1 0.989; six tune chunks 0.911 and
+0.942; YOLO26-X after ByteTrack (mean of three seeds) tune pooled 0.911, held out 0.961. The check
+passes when the team scorer's number is within 0.002 of the published one.
+`python -m trackan.data.stats ROOT --list` tells which chunks of a release have all their images.
+The models of baseline v1 and v2 were not run this way (tiles, other floors, FishTrack23 images), so
+their numbers do not compare with the team's.
+
+#### YOLO26-X and RF-DETR-L
+
+The weight paths are under [Where things are on Koa](#where-things-are-on-koa). Make their
+environment once, then submit, naming the YOLO26-X weights you want (default `seed0/heldout`):
+
+    bash scripts/setup_detx_env.sh                        # once, on a login node
+    sbatch scripts/detect_x.slurm                         # seed0/heldout
+    sbatch scripts/detect_x.slurm seed2/heldout           # another model
+    sbatch scripts/detect_x.slurm seed0/heldout seed1/heldout
+
+Choices are `seed<0-2>/<heldout|fold0|fold1|fold2>`; the weights' own README says the folds are
+for cross-validation only. Each selection is frozen, with oracle rows, into
+`$SCRATCH/runs/baseline-v2-<selection>`; pass its `config.json` as `--config` to `compare` and
+`errors`.
+
+Before trusting the numbers:
+
+- Only FishTrack23 is run. The YOLO26-X `heldout` models trained on the competition supplement
+  (`extra`) and on most labeled competition validate chunks.
+- Which videos the RF-DETR-L checkpoints trained on is unverified, so their holdout scores may
+  be inflated.
+- RF-DETR-L runs on 704 px tiles with 20% overlap (`--param tile=704`), because that is how its
+  training set is named. Check the two-chunk scores at the top of the job log.
+
 #### Re-ID
 
-No appearance (re-ID) tracker is included yet. Fine-tuning a re-ID model on fish would need
+BoT-SORT can use appearance: add `--tracker-param use_embeddings=true` (and optionally
+`reid_model=...`, `reid_device=cuda:0`). To compare with the frozen motion-only BoT-SORT, keep its
+thresholds and pass `--no-score-filter`, because the frozen run saw every box:
+
+    python -m trackan.score.compare --base $SCRATCH/runs/baseline-v1 --name ft23-validate       --release-root $SCRATCH/fishtrack23_clean/data/shard_4       --dets-run $SCRATCH/runs/ft23-validate-e10 --no-score-filter --tracker boxmot:botsort       --tracker-param track_high_thresh=0.3 --tracker-param track_low_thresh=0.1       --tracker-param new_track_thresh=0.3 --tracker-param use_embeddings=true       --tracker-param reid_device=cuda:0 --out $SCRATCH/runs/compare/botsort-reid-ft23
+
+The default model is trained on people, not fish.
+
+On Koa, fetch the weights once and pass their **full path**. Two things stop boxmot doing this
+itself there: its downloader fails with the installed `gdown` (`unexpected keyword argument
+'fuzzy'`), and its built-in model name looks for `models/` under the folder you run from. Keep the
+file name, which is how boxmot picks the preprocessing:
+
+    mkdir -p $SCRATCH/reid_models
+    curl -L -o $SCRATCH/reid_models/osnet_x0_25_msmt17.pt       "https://drive.google.com/uc?export=download&id=1sSwXSUlj4_tHZequ_iZ8w_Jh0VaRQMqF"
+    ls -lh $SCRATCH/reid_models      # about 3 MB; a few KB means a web page came back
+
+Then submit from the repository root, on a node where `$PY` works (`NAME=comp-extra` for
+competition extra, `CONTROL=0` to skip the rerun without re-ID):
+
+    sbatch --export=ALL,REID_MODEL=$(readlink -f $SCRATCH/reid_models/osnet_x0_25_msmt17.pt)       scripts/reid_e0.slurm
+
+**Result on FishTrack23** (job 15753016): this person model made BoT-SORT worse. Held-out pooled
+IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
+appearance settings. The job took just under 3 hours and used about 5% of the GPU.
+
+No fish re-ID model is included. Fine-tuning a re-ID model on fish would need
 crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
 different times, a split by chunk or video, and metric learning (triplet plus identity loss);
 it can only separate fish within a chunk, because identities are not linked across chunks.
@@ -628,3 +791,28 @@ It writes `frame_0001.png`, ... and `<chunk>.mp4` (when OpenCV is installed) to
 `OUT_DIR/viz/<detector>_<tracker>_<chunk>/`. Options: `--frames 1-50`, `--max-width` (default
 1920, 0 keeps full size), `--fps` (default 10), `--no-video`, `--out DIR`. Ground-truth and
 predicted ids are numbered independently; look for one fish keeping one id over time.
+
+## Where things are on Koa
+
+All under `$SCRATCH` = `/home/ansonl32/koa_scratch`.
+
+| What | Path |
+|---|---|
+| FishTrack23 evaluation data | `fishtrack23_clean/data/shard_4` (split `validate`) |
+| FishTrack23 training layouts | `fishtrack23_coco`, `fishtrack23_rfdetr` |
+| Competition data | `Competition_Dataset` (`extra` links to `detection_tracking supplement/public`) |
+| YOLOX-S weights | `YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth` |
+| RF-DETR Small weights (baseline v1) | `RFDETR_outputs/rfdetr_small-fishtrack23-e10/checkpoint_best_total.pth` |
+| YOLO26-X weights (folder says L) | `YOLO26_L/seed<0-2>/<heldout, fold0-2>/last.pt` |
+| RF-DETR-L weights (folder says X) | `RFDETR_X/base_last.ckpt`, `RFDETR_X/comp_last.ckpt` |
+| Re-ID weights | `reid_models/osnet_x0_25_msmt17.pt` |
+| Detections and results | `runs/`: `*-e10` (v1 detections), `ft23-validate-x`, `baseline-v1`, `baseline-v2-*`, `errors/`, `compare/` |
+| Environments | `fishtrack23-env` (v1, tracking, scoring), `detx-env` (YOLO26-X, RF-DETR-L) |
+
+Only the YOLO26-X and RF-DETR-L folders have been confirmed on Koa; the rest come from the
+scripts and earlier runs. To check them:
+
+    cd $SCRATCH && ls -d fishtrack23_clean/data/shard_4/validate fishtrack23_coco fishtrack23_rfdetr \
+      Competition_Dataset/extra YOLOX_outputs/yolox_s-fishtrack23/best_ckpt.pth \
+      RFDETR_outputs/rfdetr_small-fishtrack23-e10/checkpoint_best_total.pth YOLO26_L/seed*/*/last.pt \
+      RFDETR_X/*.ckpt reid_models/* runs/* fishtrack23-env detx-env

@@ -4,6 +4,9 @@
       --release-root ROOT --dets-run RUNS/comp-extra-e10 \\
       --tracker my.module:factory --out RUNS/compare/mine-extra
 
+The new tracker is also run on ground-truth boxes and compared with the baseline trackers on the
+same boxes (the ``oracle`` sections), so the baseline needs its oracle results.
+
 The detections must match the baseline's checksum. By default the new tracker only sees boxes
 with confidence at or above the baseline cut-off (0.3); ``--no-score-filter`` hands it everything,
 for trackers that use low-score boxes themselves. Differences in pooled IDF1 get a 95% interval
@@ -130,7 +133,8 @@ def report(name: str, role: str, tracker: str, filtered: str, results: dict) -> 
         "",
         f"Detections given to the new tracker: {filtered}. Differences are new minus baseline, "
         "in percentage points. IDF1 is pooled; its 95% interval resamples recordings. HOTA and "
-        "MOTA intervals are for the mean per-chunk difference, not the pooled number.",
+        "MOTA intervals are for the mean per-chunk difference, not the pooled number. "
+        "The `oracle` sections use ground-truth boxes for both.",
     ]
     if role == "tune":
         lines += ["", "**This is the tuning split.** A gain seen only here is unproven."]
@@ -180,15 +184,25 @@ def compare(args: argparse.Namespace) -> str:
     role = config["splits"][args.name].get("role", "report")
     cut = None if args.no_score_filter else config["score_cut"]
     extra = [item for value in args.tracker_param for item in ("--tracker-param", value)]
+    chosen = [d for d in manifest["checksums"] if not args.detectors or d in args.detectors]
+    if not chosen and baseline.ORACLE not in args.detectors:
+        raise ValueError(f"no such detector; the baseline has {', '.join(manifest['checksums'])}")
+    for label in manifest["trackers"]:
+        if not (folder / baseline.ORACLE / f"{label}.json").is_file():
+            raise ValueError(
+                f"the oracle baseline is missing; run: python -m trackan.score.baseline oracle "
+                f"--name {args.name} --release-root {' '.join(args.release_root)} "
+                f"--base {args.base}"
+            )
     results = {}
-    for detector, expected in manifest["checksums"].items():
-        if args.detectors and detector not in args.detectors:
-            continue
-        dets = args.dets_run / detector / "dets"
-        if baseline.checksum(dets) != expected:
-            raise ValueError(f"{dets} are not the baseline's detections (checksum differs)")
-        if cut is not None:
-            dets = filter_detections(dets, args.out / detector / "dets", cut)
+    for detector in [*chosen, baseline.ORACLE]:
+        dets = None  # the oracle: ground-truth boxes
+        if detector != baseline.ORACLE:
+            dets = args.dets_run / detector / "dets"
+            if baseline.checksum(dets) != manifest["checksums"][detector]:
+                raise ValueError(f"{dets} are not the baseline's detections (checksum differs)")
+            if cut is not None:
+                dets = filter_detections(dets, args.out / detector / "dets", cut)
         new = baseline.track_and_score(
             args.release_root,
             manifest["split"],
@@ -196,6 +210,7 @@ def compare(args: argparse.Namespace) -> str:
             args.tracker,
             extra,
             args.out / detector / "tracks",
+            manifest.get("chunks"),
         )
         baseline.write_json(args.out / detector / "scores.json", new)
         if role == "holdout":
@@ -219,8 +234,6 @@ def compare(args: argparse.Namespace) -> str:
                 if half == "holdout":
                     result["largest_losses"] = []  # chunk names would invite tuning on them
                 results.setdefault(key, {})[label] = result
-    if not results:
-        raise ValueError(f"no such detector; the baseline has {', '.join(manifest['checksums'])}")
     filtered = "all boxes" if cut is None else f"confidence at least {cut}"
     name = f"{args.tracker} {' '.join(args.tracker_param)}".strip()
     results = dict(sorted(results.items(), key=lambda item: item[0].endswith(", tune")))
@@ -240,7 +253,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--dets-run", required=True, type=Path, help="folder with <detector>/dets")
     parser.add_argument("--tracker", required=True, help="e.g. my.module:factory")
     parser.add_argument("--tracker-param", action="append", default=[], metavar="KEY=VALUE")
-    parser.add_argument("--detectors", nargs="+", help="only these detectors")
+    parser.add_argument(
+        "--detectors", nargs="+", default=[], help="only these detectors (oracle always runs)"
+    )
     parser.add_argument("--no-score-filter", action="store_true", help="give it every box")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)

@@ -36,7 +36,7 @@ from scipy.optimize import linear_sum_assignment
 from trackan.data.mot import read_rows
 from trackan.data.release import SPLITS, add_missing_annotations_argument, load_release
 
-BOUNDS_TOLERANCE = 0.5  # pixels a box may stick out of the image (rounding), see mask_outside
+BOUNDS_TOLERANCE = 0.0  # pixels a box may stick out of the image; Document 04 allows none
 THRESHOLDS = tuple(round(0.50 + 0.05 * i, 2) for i in range(8))  # 0.50 ... 0.85
 CONF_GRID = tuple(round(0.05 * i, 2) for i in range(1, 20))  # 0.05 ... 0.95
 
@@ -68,7 +68,7 @@ def mask_outside(det: np.ndarray, width: float, height: float, tolerance: float)
 
     CDC Document 04 treats a box outside the permitted image bounds as invalid: it cannot
     match a fish and counts as a false positive. ``det`` rows are ``x1, y1, x2, y2, ...`` and
-    are changed in place; ``tolerance`` pixels of overshoot are allowed.
+    are changed in place; ``tolerance`` pixels of overshoot are allowed (default none).
     """
     outside = (
         (det[:, 0] < -tolerance)
@@ -220,6 +220,7 @@ def load_sequences(
     missing_annotations: str = "skip",
     missing_images: str = "skip",
     bounds_tolerance: float | None = BOUNDS_TOLERANCE,
+    chunk_ids: Sequence[str] | None = None,
 ) -> dict[str, list[tuple[np.ndarray, np.ndarray]]]:
     """``{chunk id: [(gt, det) per frame]}``, detections read per chunk.
 
@@ -234,6 +235,7 @@ def load_sequences(
             missing_annotations=missing_annotations,
             missing_images=missing_images,
             limit=limit,
+            chunk_ids=chunk_ids,
         ),
         key=lambda c: c.chunk_id,
     )[:limit]
@@ -312,6 +314,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--sweep-conf", action="store_true", help="also report the best cut-off on a 0.05 grid"
     )
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    parser.add_argument(
+        "--chunks",
+        nargs="+",
+        metavar="ID",
+        help="only these chunks (default: every chunk of the split)",
+    )
     add_missing_annotations_argument(parser)
     parser.add_argument(
         "--bounds-tolerance",
@@ -342,6 +350,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.missing_annotations,
             args.missing_images,
             None if args.no_bounds_check else args.bounds_tolerance,
+            args.chunks,
         )
     except (DetectScoreError, OSError, ValueError) as exc:
         sys.exit(f"error: {exc}")

@@ -77,6 +77,7 @@ def release_inputs(
     limit: int | None = None,
     missing_annotations: str = "skip",
     missing_images: str = "skip",
+    chunk_ids: Sequence[str] | None = None,
 ) -> list[SequenceInput]:
     """Sequences from the chunks of release roots, named by chunk id."""
     chunks = sorted(
@@ -87,6 +88,7 @@ def release_inputs(
             missing_annotations=missing_annotations,
             missing_images=missing_images,
             limit=limit,
+            chunk_ids=chunk_ids,
         ),
         key=lambda c: c.chunk_id,
     )
@@ -273,6 +275,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--out", required=True, type=Path, help="directory for track files")
     parser.add_argument("--max-sequences", type=int, help="only the first N chunks by id")
+    parser.add_argument(
+        "--chunks",
+        nargs="+",
+        metavar="ID",
+        help="only these chunks (default: every chunk of the split)",
+    )
     add_missing_annotations_argument(parser)
     parser.add_argument("--overwrite", action="store_true", help="replace existing track files")
     parser.add_argument("--fps", type=int, default=30)
@@ -330,6 +338,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         missing_annotations=args.missing_annotations,
                         missing_images=args.missing_images,
                         limit=args.max_sequences,
+                        chunk_ids=args.chunks,
                     )
                 ]
                 if args.release_root
@@ -346,6 +355,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     args.max_sequences,
                     args.missing_annotations,
                     args.missing_images,
+                    args.chunks,
                 )
                 if args.release_root
                 else image_inputs(args.sequence, args.detections)

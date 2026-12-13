@@ -7,6 +7,7 @@ import types
 import numpy as np
 import pytest
 
+from trackan.track import adapters
 from trackan.track.trackers import tracker_factory
 
 
@@ -87,6 +88,46 @@ def test_frames_are_asked_for_only_when_an_option_needs_pixels(stub):
     tracker.update(np.empty((0, 5)), [48, 64], [48, 64], image=frame)
     assert stub[-1].seen[0][1] == (48, 64, 3)
     assert stub[-1].frames[0] is frame  # the real image, not a blank one
+
+
+@pytest.fixture(name="reid")
+def stub_reid(monkeypatch):
+    loaded = []
+
+    def create_reid_encoder(config):
+        if config["model"] == "missing":
+            raise OSError("no such weights")
+        loaded.append(config)
+        return f"encoder {len(loaded)}"
+
+    module = types.SimpleNamespace(
+        ReIDConfig=lambda model, device: {"model": model, "device": device},
+        create_reid_encoder=create_reid_encoder,
+    )
+    monkeypatch.setitem(sys.modules, "boxmot.reid", module)
+    adapters._reid_encoder.cache_clear()
+    yield loaded
+    adapters._reid_encoder.cache_clear()
+
+
+def test_reid_model_is_loaded_once_and_shared(stub, reid):
+    options = {"use_embeddings": True, "reid_device": "cuda:0"}
+    make = tracker_factory("boxmot:botsort", options=options)
+    assert make().needs_frames and make().needs_frames
+    assert reid == [{"model": "osnet-x0-25-msmt17", "device": "cuda:0"}]
+    assert stub[0].options["reid"] == stub[1].options["reid"] == "encoder 1"
+    assert "reid_device" not in stub[0].options
+    tracker_factory("boxmot:botsort", options={"use_embeddings": True, "reid_model": "fish.pt"})()
+    assert reid[-1]["model"] == "fish.pt"
+
+
+def test_reid_settings_without_embeddings_or_with_bad_weights_fail(stub, reid):
+    with pytest.raises(ValueError, match="need use_embeddings"):
+        tracker_factory("boxmot:botsort", options={"reid_model": "fish.pt"})()
+    with pytest.raises(RuntimeError, match="cannot load re-ID model 'missing'"):
+        tracker_factory(
+            "boxmot:botsort", options={"use_embeddings": True, "reid_model": "missing"}
+        )()
 
 
 def test_unknown_option_is_a_clear_value_error(stub):

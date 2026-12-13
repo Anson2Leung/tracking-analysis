@@ -54,8 +54,9 @@ Each shard folder on Drive holds `fishtrack23_release_shard_N_partXX_of_YY.zip`
 files (whole chunks, so each part unzips on its own), `SHA256SUMS_shard_N.txt`,
 and a copy of the manifest.
 
-**1. Download** the shard folders (including the `SHA256SUMS` files) to a
-directory, keeping each `shard_N/` folder.
+**1. Download** the shard folders (including the `SHA256SUMS` files) from the
+[FishTrack23 Drive folder](https://drive.google.com/drive/folders/1HBvsjNg27sFBreOZawulNmfdL0RXmte9)
+to a directory, keeping each `shard_N/` folder.
 
 **2. Unzip.** The source (the download directory) comes first; the destination
 is `--out`:

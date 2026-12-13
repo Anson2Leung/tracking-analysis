@@ -12,13 +12,18 @@ example ``--tracker-param max_lost_frames=60`` for BoT-SORT.
 By default the trackers are motion-only: boxmot wants a frame argument, so a blank image of the
 real size is passed, and BoT-SORT's camera-motion compensation and appearance (re-ID) matching
 are switched off. Setting ``use_cmc`` or ``use_embeddings`` to true makes the adapter ask for the
-real frames. Loading re-ID weights is not set up here.
+real frames.
+
+Re-ID: ``use_embeddings=true`` adds appearance matching. ``reid_model`` picks the model (a boxmot
+model name or a weights file; default OSNet x0.25 trained on MSMT17, which is a *person* model) and
+``reid_device`` the device, for example ``cuda:0``. Missing named weights are downloaded by boxmot.
 
 boxmot is AGPL-3.0 licensed; install it with ``uv sync --extra trackers``.
 """
 
 from __future__ import annotations
 
+from functools import cache
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,6 +32,20 @@ import numpy as np
 MOTION_ONLY_DEFAULTS: dict[str, dict] = {
     "botsort": {"use_cmc": False, "use_embeddings": False},
 }
+
+
+DEFAULT_REID_MODEL = "osnet-x0-25-msmt17"
+
+
+@cache
+def _reid_encoder(model: str, device: str | None):
+    """One appearance model shared by every sequence (a new tracker is built for each)."""
+    try:
+        from boxmot.reid import ReIDConfig, create_reid_encoder
+
+        return create_reid_encoder(ReIDConfig(model=model, device=device))
+    except Exception as exc:  # boxmot raises many types: no network, missing package, bad file
+        raise RuntimeError(f"cannot load re-ID model {model!r}: {exc}") from exc
 
 
 class BoxmotAdapter:
@@ -42,8 +61,14 @@ class BoxmotAdapter:
             ) from exc
         self.name = name
         self.options = {**MOTION_ONLY_DEFAULTS.get(name, {}), **(options or {})}
+        settings = dict(self.options)
+        model, device = settings.pop("reid_model", None), settings.pop("reid_device", None)
+        if settings.get("use_embeddings"):
+            settings["reid"] = _reid_encoder(str(model or DEFAULT_REID_MODEL), device)
+        elif model or device:
+            raise ValueError("reid_model and reid_device need use_embeddings=true")
         try:
-            self.tracker = boxmot.create_tracker(name, **self.options)
+            self.tracker = boxmot.create_tracker(name, **settings)
         except (TypeError, ValueError, KeyError) as exc:
             raise ValueError(
                 f"boxmot cannot build tracker {name!r} with options {self.options}: {exc}"

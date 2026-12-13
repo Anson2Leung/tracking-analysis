@@ -2,21 +2,68 @@
 
 Compares detectors (YOLOX-S, RF-DETR Small) as the front end of a multi-object
 tracking pipeline for underwater fish video: train each detector on FishTrack23,
-write detections, track them with ByteTrack, and score the tracks (HOTA, MOTA, IDF1).
-More trackers are planned.
+write detections, track them (IoU, ByteTrack, OC-SORT, BoT-SORT or your own tracker),
+and score the tracks (HOTA, MOTA, IDF1) against a frozen baseline.
 
 Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
+
+## Status (2026-12-12)
+
+- Baselines v1 (FishTrack23 and competition, [table](baselines/v1/BASELINE.md)) and v2 (larger
+  detectors, FishTrack23 only, [table](baselines/v2/BASELINE.md)) are frozen. To beat: BoT-SORT,
+  FishTrack23 holdout pooled IDF1 56.9 (RF-DETR Small) and 55.5 (YOLOX-S).
+- Our scorers equal the team's `doc04.py` on every chunk of v1 and v2 (`scripts/crosscheck_doc04.slurm`
+  ran on all three splits; the stored scores did not change).
+- Detection, not tracking, is the limit: BoT-SORT scores IDF1 99.9 on ground-truth boxes against about
+  60 on detections, and "wrong identity" is only 4% of lost matches. A person re-ID model in BoT-SORT
+  made it worse. That 4% is under the 33% we had set for training a fish re-ID model; we now plan to
+  train one anyway, as an experiment (below).
+- The team's setup (RF-DETR-L at 864 px, YOLO26-X, their ByteTrack) is rebuilt as a separate
+  pipeline, and six stages of it are identical to the team's code (`trackan.score.compare_team`).
+- Detection diagnosis (`scripts/diagnose.slurm`, baseline v1): small fish are the main loss
+  (RF-DETR Small finds 37% of fish under 32x32 px against 85-90% of larger ones on the FishTrack23
+  tune half), 27% of boxes at confidence 0.5 or more match no label (crops show many are unlabeled
+  fish), and interpolated labels are found almost as often as hand labels (68.7% against 71.9%).
+  On competition extra the best boxes are 1.2-1.3 times the label size.
+- **Two copies of the competition data.** The old copy (`Competition_Dataset_old`) has image files for
+  about half of the frames (796 train, 170 validate, 547 extra); chunk 0306 had no labels and 15 of 31
+  images, 0507 had 20 of 40. The new copy (release wave_003_cropped_r1, in
+  `/home/ansonl32/koa_scratch/CDC`, linked as `Competition_Dataset`) has every train and validate image,
+  and 0306 and 0507 are labeled and complete (1,936 jpgs under train and validate against 1,927
+  manifest frames; the 9 extra are unexplained). The v1 competition rows were redone on the new copy
+  (`$SCRATCH/runs/baseline-v1-newdata`): detection score RF-DETR/YOLOX 0.203/0.078 on validate and
+  0.220/0.136 on extra, BoT-SORT IDF1 48.6/22.3 and 48.5/29.7, oracle 96.3-99.8, and our scorers agree
+  with the team's on every chunk. [`baselines/v1`](baselines/v1/BASELINE.md) holds both sets of tables.
+- Held-out chunks 0306 and 0507 (`scripts/reproduce_team.slurm`, baseline v3, commit 444f36e): YOLO26-X
+  with the team's ByteTrack gives detection F1 0.960 (mean of 3 seeds) against the team's published
+  0.961. Seed 0 scores IDF1 95.1-98.6 across five trackers (oracle 99.4-100); the RF-DETR-L
+  `base_last`/`comp_last` files score 63-72. Cutting frames into 704 px tiles is not the cause
+  (`scripts/tile_test.slurm`, six other validate chunks: detection score 0.338 tiled against 0.158 whole
+  for `base_last`, 0.257 against 0.132 for `comp_last`).
+- Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
+  `perframe_heldout.pth`, which we do not have).
+- **Planned: fish re-ID** (not started). Models and credits: [Third-party models](#third-party-models).
+  1. Test pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID, no training) in BoT-SORT.
+  2. Cut fish crops, grouped by track identity, from the FishTrack23 training splits only.
+  3. Fine-tune OSNet x0.25 (the person model already tried) and MegaDescriptor-T-224 on them.
+  4. Run every model on the same saved detections and thresholds, with `oracle` rows.
+  5. Adopt one only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small, 55.5
+     YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
+- Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
+- Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
 ## Setup
 
 Install uv (https://docs.astral.sh/uv/), then from the repo root:
 
     uv sync                    # light install: data, tracking, scoring, tests
-    uv sync --extra detect     # GPU machines: adds torch, ultralytics, rfdetr
+    uv sync --extra detect     # GPU machines: adds torch, rfdetr
 
-Python 3.11 is pinned in .python-version, and uv.lock pins every package.
+Python 3.11 is pinned in .python-version, and uv.lock pins every package. Without uv, use
+`pip install -r requirements.txt` (light) or `requirements-detect.txt` (adds torch and rfdetr);
+both are exported from uv.lock (`uv export --no-hashes --no-emit-project [--extra detect]`).
 
 ## Data
 
@@ -139,7 +186,7 @@ does with these files, and the settings that follow:
 
 ### Validate the loader-to-tracker pipeline
 
-`tests/test_track_pipeline.py` feeds each chunk's per-frame boxes from
+`tests/test_bytetrack_oracle.py` feeds each chunk's per-frame boxes from
 `load_release` to ByteTrack in the order the loader returns them, assigning a
 confidence of 1.0 because ground-truth boxes stand in for detections. It checks
 that every frame retains one tracker ID per official fish, maps those IDs back
@@ -151,13 +198,13 @@ Install the project dev dependencies and the official ByteTrack checkout in the
 same environment, then run the synthetic example:
 
     scripts/build_synthetic.sh
-    uv run pytest tests/test_track_pipeline.py -q
+    uv run pytest tests/test_bytetrack_oracle.py -q
 
 The synthetic release defaults to `data/demo_001/participants`. To use a
 different synthetic release or include a real validate split, set either or
 both variables to release roots (directories containing `manifest.json`):
 
-    TRACKAN_SYNTHETIC_ROOT=/path/to/synthetic/participants TRACKAN_REAL_VALIDATE_ROOT=/path/to/real/participants uv run pytest tests/test_track_pipeline.py -q
+    TRACKAN_SYNTHETIC_ROOT=/path/to/synthetic/participants TRACKAN_REAL_VALIDATE_ROOT=/path/to/real/participants uv run pytest tests/test_bytetrack_oracle.py -q
 
 Both paths are optional and can be filled in on a machine that has the
 releases. The loader provides boxes but not detection confidence; the sanity
@@ -190,9 +237,10 @@ CI runs all three on every push to main and on every pull request.
     src/trackan/data       loading the data, format converters (COCO, YOLO, MOT)
     src/trackan/track      trackers, detector backends, det-file runner, Koa test scripts
     src/trackan/track/baseline  detector training (YOLOX, RF-DETR) and data prep
-    src/trackan/score      tracking metrics (TrackEval: HOTA, MOTA, IDF1)
+    src/trackan/score      metrics (TrackEval), frozen baseline, comparison, error analysis
+    baselines/             baseline settings and frozen tables
     tests/                 pytest tests, run on the synthetic example
-    scripts/               data download and unzip helpers
+    scripts/               data download, unzip helpers and Koa jobs
 
 ## Tracking
 
@@ -204,3 +252,17 @@ tracking det files with ByteTrack or any other tracker, scoring the tracks
 
 Files in `src/trackan/track/` were renamed; the old and new names are listed in
 [Renamed files and commands](src/trackan/track/README.md#renamed-files-and-commands).
+
+## Third-party models
+
+MegaDescriptor ([L-224](https://huggingface.co/BVRA/MegaDescriptor-L-224),
+[T-224](https://huggingface.co/BVRA/MegaDescriptor-T-224)) is by Vojtěch Čermák, Lukáš Picek,
+Lukáš Adam and Kostas Papafitsoros, licensed
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (non-commercial, with attribution).
+Its backbone is the Swin Transformer (Liu et al., ICCV 2021). The weights are downloaded by the user
+and are not redistributed here. Weights fine-tuned from them stay under CC BY-NC 4.0 and are never
+committed.
+
+> V. Čermák, L. Picek, L. Adam, K. Papafitsoros. WildlifeDatasets: An open-source toolkit for animal
+> re-identification. WACV 2024, pp. 5953-5963.
+

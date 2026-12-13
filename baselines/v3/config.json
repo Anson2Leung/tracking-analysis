@@ -1,0 +1,19 @@
+{
+ "version": "v3",
+ "score_cut": 0.65,
+ "detectors": ["rfdetr_l_base", "rfdetr_l_comp", "yolo26x_seed0_heldout"],
+ "trackers": {
+  "team_bytetrack": {"spec": "trackan.track.team_bytetrack:factory", "args": ["--tracker-param", "threshold=0.65"]},
+  "iou": {"spec": "iou", "args": ["--min-score", "0.65"]},
+  "boxmot_bytetrack": {"spec": "boxmot:bytetrack", "args": ["--tracker-param", "track_thresh=0.65"]},
+  "boxmot_ocsort": {"spec": "boxmot:ocsort", "args": ["--tracker-param", "det_thresh=0.65"]},
+  "boxmot_botsort": {
+   "spec": "boxmot:botsort",
+   "args": ["--tracker-param", "track_high_thresh=0.65", "--tracker-param", "track_low_thresh=0.1",
+            "--tracker-param", "new_track_thresh=0.65"]
+  }
+ },
+ "splits": {
+  "comp-heldout": {"split": "validate", "role": "report", "chunks": ["0306", "0507"]}
+ }
+}
