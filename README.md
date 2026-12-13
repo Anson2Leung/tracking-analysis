@@ -31,9 +31,10 @@ renamed from `cdc` to `trackan`.
   images, 0507 had 20 of 40. The new copy (release wave_003_cropped_r1, in
   `/home/ansonl32/koa_scratch/CDC`, linked as `Competition_Dataset`) has every train and validate image,
   and 0306 and 0507 are labeled and complete (1,936 jpgs under train and validate against 1,927
-  manifest frames; the 9 extra are unexplained). Baseline v1's competition numbers are from the old
-  copy; baseline v3 is from the new one. Still to redo on the new copy: re-detect and rescore the v1
-  competition splits.
+  manifest frames; the 9 extra are unexplained). The v1 competition rows were redone on the new copy
+  (`$SCRATCH/runs/baseline-v1-newdata`): detection score RF-DETR/YOLOX 0.203/0.078 on validate and
+  0.220/0.136 on extra, BoT-SORT IDF1 48.6/22.3 and 48.5/29.7, oracle 96.3-99.8, and our scorers agree
+  with the team's on every chunk. The committed `baselines/v1` table is still the old copy.
 - Held-out chunks 0306 and 0507 (`scripts/reproduce_team.slurm`, baseline v3, commit 444f36e): YOLO26-X
   with the team's ByteTrack gives detection F1 0.960 (mean of 3 seeds) against the team's published
   0.961. Seed 0 scores IDF1 95.1-98.6 across five trackers (oracle 99.4-100); the RF-DETR-L
