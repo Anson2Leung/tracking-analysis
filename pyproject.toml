@@ -25,6 +25,7 @@ detect = [
 ]
 trackers = [
     "boxmot>=26.0.0",  # AGPL-3.0; adds --tracker boxmot:<name> (ocsort, bytetrack, botsort, ...)
+    "timm>=1.0",  # loads the MegaDescriptor re-ID model
 ]
 
 [project.scripts]

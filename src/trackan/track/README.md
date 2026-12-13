@@ -716,10 +716,44 @@ competition extra, `CONTROL=0` to skip the rerun without re-ID):
 IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
 appearance settings. The job took just under 3 hours and used about 5% of the GPU.
 
-No fish re-ID model is included. Fine-tuning a re-ID model on fish would need
-crops grouped by identity (the `(chunk, track_id)` pairs here), many crops of each fish at
-different times, a split by chunk or video, and metric learning (triplet plus identity loss);
-it can only separate fish within a chunk, because identities are not linked across chunks.
+**Fish re-ID experiment** (branch `reid-fish`; no results yet). Models: MegaDescriptor
+(Čermák et al., WACV 2024, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), see
+[Third-party models](../../../README.md#third-party-models)) pretrained and fine-tuned, and OSNet
+fine-tuned. All commands run on Koa from `/home/ansonl32/tracking-analysis`.
+
+1. Once, on the login node (compute nodes may have no internet):
+
+       SCRATCH=/home/ansonl32/koa_scratch
+       PY=$SCRATCH/fishtrack23-env/bin/python
+       $PY -c "import timm" || $PY -m pip install "timm>=1.0"
+       for size in L T; do
+         HF_HOME=$SCRATCH/hf $PY -c "import timm; timm.create_model('hf-hub:BVRA/MegaDescriptor-$size-224', pretrained=True, num_classes=0)"
+       done
+
+2. Test the pretrained models (independent of the training below):
+
+       sbatch --export=ALL,REID_MODEL=hf-hub:BVRA/MegaDescriptor-L-224 scripts/reid_e0.slurm
+       sbatch --export=ALL,REID_MODEL=hf-hub:BVRA/MegaDescriptor-T-224 scripts/reid_e0.slurm
+
+3. Cut the training crops (FishTrack23 `train` splits only; recordings that also appear in
+   `shard_4/validate` are left out), then fine-tune both models:
+
+       sbatch scripts/reid_prepare.slurm
+       cat /home/ansonl32/koa_scratch/reid_crops/summary.json   # when it has finished
+       sbatch scripts/reid_train.slurm
+
+   `reid_models/*.json` holds the held-out rank-1 and mAP per epoch, epoch 0 being the starting
+   weights.
+
+4. Track with the fine-tuned weights:
+
+       sbatch --export=ALL,REID_MODEL=/home/ansonl32/koa_scratch/reid_models/osnet_x0_25_fish.pt scripts/reid_e0.slurm
+       sbatch --export=ALL,REID_MODEL=/home/ansonl32/koa_scratch/reid_models/megadescriptor_t_fish.pt scripts/reid_e0.slurm
+
+Each run writes `runs/compare/botsort-reid-<model>-ft23-validate/reid/comparison.md`, against
+motion-only BoT-SORT with `oracle` rows. A model is adopted only if the `holdout` verdict is
+"better". If appearance thresholds are tuned, choose them on `tune` before reading `holdout`.
+An identity is one track of one chunk, so a model learns only to separate fish seen close in time.
 
 To try another tracker on detections that already exist, skip detection:
 

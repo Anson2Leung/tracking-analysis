@@ -4173,6 +4173,7 @@ detect = [
 ]
 trackers = [
     { name = "boxmot" },
+    { name = "timm" },
 ]
 
 [package.dev-dependencies]
@@ -4196,6 +4197,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "tabulate", marker = "extra == 'detect'", specifier = ">=0.9.0" },
     { name = "tensorboard", marker = "extra == 'detect'", specifier = ">=2.14.0" },
+    { name = "timm", marker = "extra == 'trackers'", specifier = ">=1.0" },
     { name = "torch", marker = "extra == 'detect'", specifier = ">=2.14.1" },
 ]
 provides-extras = ["detect", "trackers"]

@@ -44,7 +44,8 @@ renamed from `cdc` to `trackan`.
   for `base_last`, 0.257 against 0.132 for `comp_last`).
 - Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
   `perframe_heldout.pth`, which we do not have).
-- **Planned: fish re-ID** (not started). Models and credits: [Third-party models](#third-party-models).
+- **Fish re-ID** (planned; code on branch `reid-fish`, nothing run yet; commands under
+  [Re-ID](src/trackan/track/README.md#re-id)). Models and credits: [Third-party models](#third-party-models).
   1. Test pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID, no training) in BoT-SORT.
   2. Cut fish crops, grouped by track identity, from the FishTrack23 training splits only.
   3. Fine-tune OSNet x0.25 (the person model already tried) and MegaDescriptor-T-224 on them.

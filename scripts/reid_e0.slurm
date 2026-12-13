@@ -22,8 +22,11 @@
 #
 # Settings (environment variables): NAME (ft23-validate, comp-extra or comp-validate),
 # SCRATCH, PYTHON_BIN, CONTROL (1 = also rerun without re-ID, which must differ by zero),
-# REID_MODEL (a weights file or boxmot model name; the default name is OSNet x0.25 trained on
-# MSMT17, a person model).
+# REID_MODEL (a weights file, a boxmot model name or a hf-hub: MegaDescriptor name; the default is
+# OSNet x0.25 trained on MSMT17, a person model). Results go to
+# $SCRATCH/runs/compare/botsort-reid-<model>-<NAME>, so models do not overwrite each other.
+# MegaDescriptor (CC BY-NC 4.0, Cermak et al., WACV 2024), downloaded on the login node first:
+#   sbatch --export=ALL,REID_MODEL=hf-hub:BVRA/MegaDescriptor-L-224 scripts/reid_e0.slurm
 
 set -Eeuo pipefail
 
@@ -40,7 +43,12 @@ case "$NAME" in
 esac
 BASE="$SCRATCH/runs/baseline-v1"
 DETS="$SCRATCH/runs/$NAME-e10"
-OUT="$SCRATCH/runs/compare/botsort-reid-$NAME"
+TAG="$(basename "$REID_MODEL" .pt)"
+OUT="$SCRATCH/runs/compare/botsort-reid-$TAG-$NAME"
+# compute nodes may have no internet: use the Hugging Face cache filled on the login node
+if [[ "$REID_MODEL" == hf-hub:* ]]; then
+  export HF_HOME="${HF_HOME:-$SCRATCH/hf}" HF_HUB_OFFLINE=1
+fi
 
 cd "${SLURM_SUBMIT_DIR:-$PWD}"
 [[ -f baselines/v1/config.json ]] || { echo "ERROR: submit from the repository root" >&2; exit 1; }
@@ -49,7 +57,7 @@ for dir in "$BASE/$NAME" "$DETS" "$ROOT_DIR"; do
 done
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
-echo "job ${SLURM_JOB_ID:-local} on $(hostname), commit $(git rev-parse --short HEAD), $NAME"
+echo "job ${SLURM_JOB_ID:-local} on $(hostname), commit $(git rev-parse --short HEAD), $NAME, $TAG"
 "$PYTHON_BIN" -c "import torch; assert torch.cuda.is_available(); torch.zeros(1).cuda() + 1"
 
 # BoT-SORT's settings in baselines/v1/config.json

@@ -17,6 +17,8 @@ real frames.
 Re-ID: ``use_embeddings=true`` adds appearance matching. ``reid_model`` picks the model (a boxmot
 model name or a weights file; default OSNet x0.25 trained on MSMT17, which is a *person* model) and
 ``reid_device`` the device, for example ``cuda:0``. Missing named weights are downloaded by boxmot.
+A ``reid_model`` with ``megadescriptor`` in its name is loaded by ``trackan.track.reid_timm``
+instead (MegaDescriptor, CC BY-NC 4.0).
 
 boxmot is AGPL-3.0 licensed; install it with ``uv sync --extra trackers``.
 """
@@ -41,6 +43,10 @@ DEFAULT_REID_MODEL = "osnet-x0-25-msmt17"
 def _reid_encoder(model: str, device: str | None):
     """One appearance model shared by every sequence (a new tracker is built for each)."""
     try:
+        if "megadescriptor" in model.lower():
+            from trackan.track.reid_timm import TimmEncoder
+
+            return TimmEncoder(model, device=device)
         from boxmot.reid import ReIDConfig, create_reid_encoder
 
         return create_reid_encoder(ReIDConfig(model=model, device=device))
