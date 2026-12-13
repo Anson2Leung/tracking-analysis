@@ -18,7 +18,8 @@ renamed from `cdc` to `trackan`.
   ran on all three splits; the stored scores did not change).
 - Detection, not tracking, is the limit: BoT-SORT scores IDF1 99.9 on ground-truth boxes against about
   60 on detections, and "wrong identity" is only 4% of lost matches. A person re-ID model in BoT-SORT
-  made it worse, so no fish re-ID model will be trained.
+  made it worse. That 4% is under the 33% we had set for training a fish re-ID model; we now plan to
+  train one anyway, as an experiment (below).
 - The team's setup (RF-DETR-L at 864 px, YOLO26-X, their ByteTrack) is rebuilt as a separate
   pipeline, and six stages of it are identical to the team's code (`trackan.score.compare_team`).
 - Detection diagnosis (`scripts/diagnose.slurm`, baseline v1): small fish are the main loss
@@ -38,9 +39,18 @@ renamed from `cdc` to `trackan`.
 - Held-out chunks 0306 and 0507 (`scripts/reproduce_team.slurm`, baseline v3, commit 444f36e): YOLO26-X
   with the team's ByteTrack gives detection F1 0.960 (mean of 3 seeds) against the team's published
   0.961. Seed 0 scores IDF1 95.1-98.6 across five trackers (oracle 99.4-100); the RF-DETR-L
-  `base_last`/`comp_last` files score 63-72, cause not yet tested.
+  `base_last`/`comp_last` files score 63-72. Cutting frames into 704 px tiles is not the cause
+  (`scripts/tile_test.slurm`, six other validate chunks: detection score 0.338 tiled against 0.158 whole
+  for `base_last`, 0.257 against 0.132 for `comp_last`).
 - Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
   `perframe_heldout.pth`, which we do not have).
+- **Planned: fish re-ID** (not started). Models and credits: [Third-party models](#third-party-models).
+  1. Test pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID, no training) in BoT-SORT.
+  2. Cut fish crops, grouped by track identity, from the FishTrack23 training splits only.
+  3. Fine-tune OSNet x0.25 (the person model already tried) and MegaDescriptor-T-224 on them.
+  4. Run every model on the same saved detections and thresholds, with `oracle` rows.
+  5. Adopt one only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small, 55.5
+     YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
 - Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
@@ -242,3 +252,17 @@ tracking det files with ByteTrack or any other tracker, scoring the tracks
 
 Files in `src/trackan/track/` were renamed; the old and new names are listed in
 [Renamed files and commands](src/trackan/track/README.md#renamed-files-and-commands).
+
+## Third-party models
+
+MegaDescriptor ([L-224](https://huggingface.co/BVRA/MegaDescriptor-L-224),
+[T-224](https://huggingface.co/BVRA/MegaDescriptor-T-224)) is by Vojtěch Čermák, Lukáš Picek,
+Lukáš Adam and Kostas Papafitsoros, licensed
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) (non-commercial, with attribution).
+Its backbone is the Swin Transformer (Liu et al., ICCV 2021). The weights are downloaded by the user
+and are not redistributed here. Weights fine-tuned from them stay under CC BY-NC 4.0 and are never
+committed.
+
+> V. Čermák, L. Picek, L. Adam, K. Papafitsoros. WildlifeDatasets: An open-source toolkit for animal
+> re-identification. WACV 2024, pp. 5953-5963.
+
