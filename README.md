@@ -34,7 +34,7 @@ renamed from `cdc` to `trackan`.
   manifest frames; the 9 extra are unexplained). The v1 competition rows were redone on the new copy
   (`$SCRATCH/runs/baseline-v1-newdata`): detection score RF-DETR/YOLOX 0.203/0.078 on validate and
   0.220/0.136 on extra, BoT-SORT IDF1 48.6/22.3 and 48.5/29.7, oracle 96.3-99.8, and our scorers agree
-  with the team's on every chunk. The committed `baselines/v1` table is still the old copy.
+  with the team's on every chunk. [`baselines/v1`](baselines/v1/BASELINE.md) holds both sets of tables.
 - Held-out chunks 0306 and 0507 (`scripts/reproduce_team.slurm`, baseline v3, commit 444f36e): YOLO26-X
   with the team's ByteTrack gives detection F1 0.960 (mean of 3 seeds) against the team's published
   0.961. Seed 0 scores IDF1 95.1-98.6 across five trackers (oracle 99.4-100); the RF-DETR-L

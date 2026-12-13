@@ -102,3 +102,66 @@ Halves by recording (tune: 18 recordings, 249 chunks, 81568 boxes; holdout: 17 r
 | oracle / boxmot_botsort | 99.92 | 99.99 |
 
 Detection checksums: rfdetr `97bb891fb1f8`, yolox `17b4d79d6a5a`
+
+# Competition splits on the new data
+
+The `comp-validate` and `comp-extra` sections above were made on the first copy of the competition
+release, which had image files for about half of the frames. The sections below are the same models,
+trackers and thresholds on the complete copy (release wave_003_cropped_r1), frozen on Koa in
+`runs/baseline-v1-newdata`. The two copies label different chunks (validate 4 then, 8 now; extra 70
+then, 159 now), so the old and new numbers are not the same test. FishTrack23 is unaffected.
+Our scorers equal the team's `doc04.py` on every chunk of both splits.
+
+## comp-extra (new data)
+
+Commit `24fa2b7`, baseline v1.
+`oracle` rows are the same trackers on ground-truth boxes.
+
+| detector | SD at conf 0.5 |
+|---|---|
+| rfdetr | 0.2198 |
+| yolox | 0.1355 |
+
+| detector / tracker | IDF1 | HOTA | MOTA | IDSW |
+|---|---|---|---|---|
+| rfdetr / iou | 49.26 | 40.85 | 19.91 | 19 |
+| rfdetr / boxmot_bytetrack | 48.37 | 41.78 | 16.13 | 7 |
+| rfdetr / boxmot_ocsort | 47.61 | 39.83 | 21.31 | 9 |
+| rfdetr / boxmot_botsort | 48.51 | 41.54 | 20.84 | 1 |
+| yolox / iou | 30.72 | 29.25 | -10.85 | 36 |
+| yolox / boxmot_bytetrack | 30.62 | 30.18 | -11.52 | 11 |
+| yolox / boxmot_ocsort | 29.59 | 28.46 | -5.19 | 22 |
+| yolox / boxmot_botsort | 29.67 | 29.69 | -5.42 | 12 |
+| oracle / iou | 98.84 | 99.24 | 99.11 | 61 |
+| oracle / boxmot_bytetrack | 98.53 | 87.61 | 97.10 | 2 |
+| oracle / boxmot_ocsort | 99.38 | 99.27 | 99.01 | 18 |
+| oracle / boxmot_botsort | 99.56 | 96.84 | 99.30 | 9 |
+
+Detection checksums: rfdetr `80dd7ceea01f`, yolox `703f76cc7928`
+
+## comp-validate (new data)
+
+Commit `6234a47`, baseline v1.
+`oracle` rows are the same trackers on ground-truth boxes.
+
+| detector | SD at conf 0.5 |
+|---|---|
+| rfdetr | 0.2029 |
+| yolox | 0.0782 |
+
+| detector / tracker | IDF1 | HOTA | MOTA | IDSW |
+|---|---|---|---|---|
+| rfdetr / iou | 46.38 | 36.45 | 14.77 | 10 |
+| rfdetr / boxmot_bytetrack | 47.80 | 39.39 | 9.46 | 4 |
+| rfdetr / boxmot_ocsort | 46.04 | 35.76 | 16.91 | 3 |
+| rfdetr / boxmot_botsort | 48.56 | 39.70 | 14.86 | 1 |
+| yolox / iou | 24.03 | 21.76 | -7.23 | 6 |
+| yolox / boxmot_bytetrack | 22.79 | 21.54 | -13.52 | 3 |
+| yolox / boxmot_ocsort | 22.27 | 20.52 | -3.17 | 5 |
+| yolox / boxmot_botsort | 22.32 | 21.61 | -5.85 | 3 |
+| oracle / iou | 96.25 | 97.70 | 99.60 | 9 |
+| oracle / boxmot_bytetrack | 98.71 | 86.34 | 97.41 | 0 |
+| oracle / boxmot_ocsort | 99.28 | 99.16 | 99.38 | 4 |
+| oracle / boxmot_botsort | 99.75 | 96.50 | 99.78 | 2 |
+
+Detection checksums: rfdetr `3a8e50d158c7`, yolox `e44930246bd1`
