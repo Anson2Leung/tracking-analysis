@@ -3,6 +3,7 @@
 
 import configparser
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from trackan.data.mot import (
     convert,
     read_id_map,
     read_mot,
+    seqinfo,
     split_dir,
     tracker_lines,
     write_tracker,
@@ -178,3 +180,20 @@ def test_trackeval_penalizes_an_id_swap(tmp_path, gt_root, chunks):
     assert r["CLEAR"]["MOTA"] < 1.0
     assert r["Identity"]["IDF1"] < 1.0
     assert np.mean(r["HOTA"]["HOTA"]) < 1.0
+
+
+def test_seqinfo_accepts_frames_of_different_sizes(chunks):
+    chunk = chunks[0]
+    odd = replace(chunk.frames[-1], width=chunk.frames[0].width + 324)
+    mixed = replace(chunk, frames=[*chunk.frames[:-1], odd])
+    ini = configparser.ConfigParser()
+    ini.read_string(seqinfo(mixed))
+    assert int(ini["Sequence"]["imWidth"]) == chunk.frames[0].width
+    assert int(ini["Sequence"]["seqLength"]) == chunk.frame_count
+
+
+def test_seqinfo_rejects_frames_of_different_image_types(chunks):
+    chunk = chunks[0]
+    other = replace(chunk.frames[-1], image=chunk.frames[-1].image.with_suffix(".bmp"))
+    with pytest.raises(ConvertError, match="image type"):
+        seqinfo(replace(chunk, frames=[*chunk.frames[:-1], other]))

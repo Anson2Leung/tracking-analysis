@@ -107,11 +107,13 @@ def read_id_map(path: str | Path) -> dict[int, int]:
 
 def seqinfo(chunk: Chunk) -> str:
     """seqinfo.ini text for one chunk."""
-    sizes = {(f.width, f.height) for f in chunk.frames}
     exts = {f.image.suffix for f in chunk.frames}
-    if len(sizes) != 1 or len(exts) != 1:
-        raise ConvertError(f"chunk {chunk.chunk_id}: frames differ in size or image type")
-    (width, height), (ext,) = sizes.pop(), exts
+    if len(exts) != 1:
+        raise ConvertError(f"chunk {chunk.chunk_id}: frames differ in image type")
+    # TrackEval never reads imWidth or imHeight, so a chunk whose frames have different sizes
+    # (chunks 0620 and 0644 of the competition release) takes the size of its first frame here.
+    width, height = chunk.frames[0].width, chunk.frames[0].height
+    (ext,) = exts
     return (
         "[Sequence]\n"
         f"name={chunk.chunk_id}\n"
