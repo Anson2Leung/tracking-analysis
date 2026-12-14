@@ -609,6 +609,26 @@ to run it on a baseline v2.
 The rule was to train a fish re-ID model only if wrong identity reached 33%, so none is trained.
 Boxes under 32x32 px are 35% of fish boxes but 66 to 71% of the fish with no detection.
 
+**Result on baseline v2** (same 249 tune chunks; oracle IDF1 99.92, 75 lost matches, 81% of them
+wrong identity):
+
+| | RF-DETR Small | RF-DETR-L base | RF-DETR-L comp | YOLO26-X |
+|---|---|---|---|---|
+| IDF1 | 60.04 | 65.12 | 62.72 | 22.87 |
+| lost identity matches | 34,330 | 29,777 | 29,214 | 62,715 |
+| wrong identity | 4% | 4% | 4% | 2% |
+| weak detection or no track box | 16% | 26% | 23% | 5% |
+| box nearby | 32% | 31% | 31% | 16% |
+| nothing there | 48% | 38% | 42% | 78% |
+| identity matched, under 32x32 px | 22% | 34% | 34% | 1% |
+| identity matched, 32x32 to 96x96 px | 74% | 78% | 79% | 35% |
+| identity matched, over 96x96 px | 84% | 82% | 83% | 36% |
+
+RF-DETR-L loses more matches than RF-DETR Small to weak detections and untracked boxes, so lower
+tracker thresholds (tried on `tune`) might recover some; not tested. YOLO26-X finds 30% of fish at
+confidence 0.05 (3% under 32x32 px), and its best boxes are about 0.8 times the label width and
+height; why is not yet known.
+
 #### Why the detectors miss fish
 
 `sbatch scripts/diagnose.slurm` (CPU) runs `trackan.score.diagnose` on the baseline's saved
@@ -707,6 +727,9 @@ file name, which is how boxmot picks the preprocessing:
     curl -L -o $SCRATCH/reid_models/osnet_x0_25_msmt17.pt       "https://drive.google.com/uc?export=download&id=1sSwXSUlj4_tHZequ_iZ8w_Jh0VaRQMqF"
     ls -lh $SCRATCH/reid_models      # about 3 MB; a few KB means a web page came back
 
+The link is the OSNet authors' MSMT17 file, as listed in BoxMOT's model catalog; the sources are
+under [Third-party models](../../../README.md#third-party-models).
+
 Then submit from the repository root, on a node where `$PY` works (`NAME=comp-extra` for
 competition extra, `CONTROL=0` to skip the rerun without re-ID):
 
@@ -716,7 +739,7 @@ competition extra, `CONTROL=0` to skip the rerun without re-ID):
 IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
 appearance settings. The job took just under 3 hours and used about 5% of the GPU.
 
-**Fish re-ID experiment** (branch `reid-fish`; no results yet). Models: MegaDescriptor
+**Fish re-ID experiment** (branch `reid-fish`; no fine-tuned results yet). Models: MegaDescriptor
 (Čermák et al., WACV 2024, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), see
 [Third-party models](../../../README.md#third-party-models)) pretrained and fine-tuned, and OSNet
 fine-tuned. All commands run on Koa from `/home/ansonl32/tracking-analysis`.
@@ -734,6 +757,9 @@ fine-tuned. All commands run on Koa from `/home/ansonl32/tracking-analysis`.
 
        sbatch --export=ALL,REID_MODEL=hf-hub:BVRA/MegaDescriptor-L-224 scripts/reid_e0.slurm
        sbatch --export=ALL,REID_MODEL=hf-hub:BVRA/MegaDescriptor-T-224 scripts/reid_e0.slurm
+
+   **Result:** both made BoT-SORT worse, with the 95% interval below zero. Held-out pooled IDF1,
+   against 56.9 (RF-DETR Small) and 55.5 (YOLOX-S) without re-ID: L 52.0 and 52.9, T 51.9 and 53.0.
 
 3. Cut the training crops (FishTrack23 `train` splits only; recordings that also appear in
    `shard_4/validate` are left out), then fine-tune both models:
@@ -754,6 +780,18 @@ Each run writes `runs/compare/botsort-reid-<model>-ft23-validate/reid/comparison
 motion-only BoT-SORT with `oracle` rows. A model is adopted only if the `holdout` verdict is
 "better". If appearance thresholds are tuned, choose them on `tune` before reading `holdout`.
 An identity is one track of one chunk, so a model learns only to separate fish seen close in time.
+
+**Appearance cutoff test** (not run yet). BoT-SORT accepts an appearance match when the distance is
+below `appearance_thresh` (default 0.62). This tries lower values with MegaDescriptor-T, on the
+`tune` half only:
+
+    for c in 0.4 0.25 0.1; do sbatch --export=ALL,CUTOFF=$c scripts/reid_cutoff.slurm; done
+
+Reports are `runs/compare/botsort-reid-cutoff<value>-MegaDescriptor-T-224-tune/comparison.md`.
+The rule, fixed before any result: pick the value with the highest tune IDF1 averaged over the two
+detectors. Only if it beats motion-only BoT-SORT there (60.04 RF-DETR Small, 60.58 YOLOX-S,
+averaged), run it once with `CUTOFF=<value>,HALF=holdout`; otherwise appearance adds nothing with
+this model. `holdout` was already read at 0.62, so a later verdict is weaker.
 
 To try another tracker on detections that already exist, skip detection:
 

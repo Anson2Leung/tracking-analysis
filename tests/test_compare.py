@@ -122,12 +122,23 @@ def test_holdout_split_is_reported_in_two_halves(frozen):
     assert result["det, holdout"]["iou"]["IDF1_diff"] == 0
     assert result["det, holdout"]["iou"]["HOTA_diff"] is None
     assert sum(result[key]["iou"]["chunks"] for key in result if key.startswith("det")) == 2
+    only = tmp_path / "tune-only"
+    compare.main([*common, "--tracker", "iou", "--half", "tune", "--out", str(only)])
+    tuned = json.loads((only / "comparison.json").read_text(encoding="utf-8"))
+    assert tuned == {key: result[key] for key in ("det, tune", "oracle, tune")}
+    assert ", holdout (" not in (only / "comparison.md").read_text(encoding="utf-8")
     table = tmp_path / "BASELINE.md"
     baseline.main(["table", "--config", str(config), "--base", str(tmp_path / "base"),
                    "--out", str(table)])  # fmt: skip
     text = table.read_text(encoding="utf-8")
     assert "| detector / tracker | tune IDF1 | holdout IDF1 |" in text
     assert "0101" not in text
+
+
+def test_half_is_refused_on_a_split_without_halves(frozen):
+    tmp_path, _, _, common = frozen
+    with pytest.raises(SystemExit, match="two halves"):
+        compare.main([*common, "--tracker", "iou", "--half", "tune", "--out", str(tmp_path / "x")])
 
 
 def _scores(per_chunk):

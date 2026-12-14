@@ -42,16 +42,28 @@ renamed from `cdc` to `trackan`.
   `base_last`/`comp_last` files score 63-72. Cutting frames into 704 px tiles is not the cause
   (`scripts/tile_test.slurm`, six other validate chunks: detection score 0.338 tiled against 0.158 whole
   for `base_last`, 0.257 against 0.132 for `comp_last`).
+- Errors of the larger detectors (`scripts/error_analysis.slurm`, `scripts/diagnose.slurm`, baseline
+  v2, tune half): wrong identity is still 4% of lost matches. RF-DETR-L matches 34% of fish under
+  32x32 px against 22% for RF-DETR Small; larger fish change little
+  ([table](src/trackan/track/README.md#where-identities-are-lost)).
 - Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
   `perframe_heldout.pth`, which we do not have).
-- **Fish re-ID** (planned; code on branch `reid-fish`, nothing run yet; commands under
+- **Fish re-ID** (in progress; code on branch `reid-fish`; commands under
   [Re-ID](src/trackan/track/README.md#re-id)). Models and credits: [Third-party models](#third-party-models).
-  1. Test pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID, no training) in BoT-SORT.
-  2. Cut fish crops, grouped by track identity, from the FishTrack23 training splits only.
-  3. Fine-tune OSNet x0.25 (the person model already tried) and MegaDescriptor-T-224 on them.
-  4. Run every model on the same saved detections and thresholds, with `oracle` rows.
-  5. Adopt one only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small, 55.5
-     YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
+  1. Done: pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID) made BoT-SORT worse. Held-out
+     IDF1 is 52.0 and 51.9 with RF-DETR Small and 52.9 and 53.0 with YOLOX-S, against 56.9 and 55.5
+     without re-ID.
+  2. Done: 47,673 training crops of 6,696 fish tracks, cut from the FishTrack23 training splits only.
+  - Next steps:
+    1. Lower BoT-SORT's appearance cutoff (`appearance_thresh`, default 0.62; for example 0.4, 0.25
+       and 0.1) with a pretrained model. Pick the value on the `tune` half, then check it once on
+       `holdout`. No training needed; this tests whether the setting, not the model, is the problem.
+    2. Fine-tune OSNet x0.25 and MegaDescriptor-T-224 on the crops, then run each in BoT-SORT on the
+       same detections, with `oracle` rows.
+    3. Try OSNet x1.0 only if fine-tuned x0.25 beats the pretrained x0.25 (needs a training code
+       change).
+  - Adopt a model only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small,
+    55.5 YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
 - Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
@@ -255,6 +267,18 @@ Files in `src/trackan/track/` were renamed; the old and new names are listed in
 [Renamed files and commands](src/trackan/track/README.md#renamed-files-and-commands).
 
 ## Third-party models
+
+OSNet x0.25 is by Kaiyang Zhou, Yongxin Yang, Andrea Cavallaro and Tao Xiang
+([deep-person-reid](https://github.com/KaiyangZhou/deep-person-reid)). "x0.25" is the width
+multiplier: each layer has a quarter of the channels of the full OSNet (x1.0). We start from the
+weights trained on MSMT17, a set of photos of people. The authors list them in their
+[model zoo](https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO) (same-domain table, row
+`osnet_x0_25`, column `msmt17`). We took the download link from
+[BoxMOT's model catalog](https://github.com/mikel-brostrom/boxmot/blob/master/boxmot/reid/core/catalog.py),
+which points to the same Google Drive file. The weights are not redistributed here.
+
+> K. Zhou, Y. Yang, A. Cavallaro, T. Xiang. Omni-scale feature learning for person
+> re-identification. ICCV 2019.
 
 MegaDescriptor ([L-224](https://huggingface.co/BVRA/MegaDescriptor-L-224),
 [T-224](https://huggingface.co/BVRA/MegaDescriptor-T-224)) is by Vojtěch Čermák, Lukáš Picek,

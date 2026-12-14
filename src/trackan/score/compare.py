@@ -182,6 +182,8 @@ def compare(args: argparse.Namespace) -> str:
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     config = baseline.load_config(args.config)
     role = config["splits"][args.name].get("role", "report")
+    if args.half and role != "holdout":
+        raise ValueError(f"--half needs a split with two halves; {args.name} has the role {role}")
     cut = None if args.no_score_filter else config["score_cut"]
     extra = [item for value in args.tracker_param for item in ("--tracker-param", value)]
     chosen = [d for d in manifest["checksums"] if not args.detectors or d in args.detectors]
@@ -215,6 +217,8 @@ def compare(args: argparse.Namespace) -> str:
         baseline.write_json(args.out / detector / "scores.json", new)
         if role == "holdout":
             parts = baseline.halves(manifest["recordings"])
+            if args.half:  # the other half stays unread
+                parts = {args.half: parts[args.half]}
         else:
             parts = {None: None}
         for label in manifest["trackers"]:
@@ -257,6 +261,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--detectors", nargs="+", default=[], help="only these detectors (oracle always runs)"
     )
     parser.add_argument("--no-score-filter", action="store_true", help="give it every box")
+    parser.add_argument(
+        "--half", choices=("tune", "holdout"), help="report only this half of a holdout split"
+    )
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
