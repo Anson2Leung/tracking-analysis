@@ -9,7 +9,7 @@ Started as a copy of the CDC 2026 Fish Challenge team code
 (uh-cdc-challenge/CDC-Challenge-2026, branch `track/base-model`); the package was
 renamed from `cdc` to `trackan`.
 
-## Status (2026-12-12)
+## Status (2026-12-14)
 
 - Baselines v1 (FishTrack23 and competition, [table](baselines/v1/BASELINE.md)) and v2 (larger
   detectors, FishTrack23 only, [table](baselines/v2/BASELINE.md)) are frozen. To beat: BoT-SORT,
@@ -54,14 +54,25 @@ renamed from `cdc` to `trackan`.
      IDF1 is 52.0 and 51.9 with RF-DETR Small and 52.9 and 53.0 with YOLOX-S, against 56.9 and 55.5
      without re-ID.
   2. Done: 47,673 training crops of 6,696 fish tracks, cut from the FishTrack23 training splits only.
+  3. Done: lower appearance cutoffs (0.4, 0.25, 0.1; default 0.62) with pretrained
+     MegaDescriptor-T do not help. Tune-half IDF1 averaged over the two detectors is 55.5 to 55.8,
+     against 60.3 without re-ID (oracle 99.9). `holdout` was not read.
+  4. Done: fine-tuning on the crops improved fish matching on set-aside training recordings. mAP went
+     from 88.6 to 95.2 (OSNet x0.25) and from 84.3 to 94.0 (MegaDescriptor-T).
+  5. Done: cutoff 0 with MegaDescriptor-T gives tune IDF1 59.2 averaged (60.3 without re-ID), so
+     appearance matching, not the integration, causes nearly all of the loss. Tracking with the
+     fine-tuned models at the default cutoff: 56.2 (OSNet x0.25) and 56.1 (MegaDescriptor-T), only
+     0.3 to 0.4 above the pretrained MegaDescriptor-T (55.8) and still 4 below motion only.
+  6. Done: cutoffs 0.4, 0.25 and 0.1 with the fine-tuned OSNet give tune IDF1 56.2, 56.1 and 55.8,
+     so the cutoff makes no useful difference.
+  - All of the above used only RF-DETR Small and YOLOX-S. Re-ID has not been run on the team's
+    detectors.
   - Next steps:
-    1. Lower BoT-SORT's appearance cutoff (`appearance_thresh`, default 0.62; for example 0.4, 0.25
-       and 0.1) with a pretrained model. Pick the value on the `tune` half, then check it once on
-       `holdout`. No training needed; this tests whether the setting, not the model, is the problem.
-    2. Fine-tune OSNet x0.25 and MegaDescriptor-T-224 on the crops, then run each in BoT-SORT on the
-       same detections, with `oracle` rows.
-    3. Try OSNet x1.0 only if fine-tuned x0.25 beats the pretrained x0.25 (needs a training code
-       change).
+    1. All five re-ID models on RF-DETR-L base, RF-DETR-L comp and YOLO26-X, against motion-only
+       BoT-SORT and `oracle`: FishTrack23 (baseline v2) and the team's chunks 0306 and 0507
+       (baseline v3).
+    2. Try OSNet x1.0 only if fine-tuned x0.25 clearly beats the pretrained x0.25 in tracking (it
+       did not on the small detectors; needs a training code change).
   - Adopt a model only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small,
     55.5 YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).

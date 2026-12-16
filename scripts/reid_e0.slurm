@@ -18,9 +18,16 @@
 # repository root:
 #   sbatch --export=ALL,REID_MODEL=/full/path/osnet_x0_25_msmt17.pt scripts/reid_e0.slurm
 #   NAME=comp-extra sbatch --export=ALL,NAME,REID_MODEL=/full/path/... scripts/reid_e0.slurm
+# The team's detectors: FishTrack23 (baseline v2, scripts/detect_x.slurm)
+#   S=/home/ansonl32/koa_scratch; sbatch --export=ALL,REID_MODEL=...,BASE=$S/runs/baseline-v2-seed0_heldout,\
+#   DETS=$S/runs/ft23-validate-x,DETECTORS="rfdetr_l_base rfdetr_l_comp yolo26x_seed0_heldout" \
+#     scripts/reid_e0.slurm
+# and the team's two held-out competition chunks (baseline v3, scripts/reproduce_team.slurm):
+#   sbatch --export=ALL,NAME=comp-heldout,REID_MODEL=... scripts/reid_e0.slurm
 # Do not `git pull` while the job runs: it reads the code from the repository.
 #
-# Settings (environment variables): NAME (ft23-validate, comp-extra or comp-validate),
+# Settings (environment variables): NAME (ft23-validate, comp-extra, comp-validate or comp-heldout),
+# BASE (frozen baseline), DETS (its detections), DETECTORS (space-separated; default all),
 # SCRATCH, PYTHON_BIN, CONTROL (1 = also rerun without re-ID, which must differ by zero),
 # REID_MODEL (a weights file, a boxmot model name or a hf-hub: MegaDescriptor name; the default is
 # OSNet x0.25 trained on MSMT17, a person model). Results go to
@@ -39,12 +46,21 @@ case "$NAME" in
   ft23-validate) ROOT_DIR="$SCRATCH/fishtrack23_clean/data/shard_4"; SPLIT=validate ;;
   comp-extra) ROOT_DIR="$SCRATCH/Competition_Dataset"; SPLIT=extra ;;
   comp-validate) ROOT_DIR="$SCRATCH/Competition_Dataset"; SPLIT=validate ;;
+  comp-heldout) ROOT_DIR="$SCRATCH/Competition_Dataset"; SPLIT=validate ;;
   *) echo "ERROR: unknown NAME $NAME" >&2; exit 1 ;;
 esac
-BASE="$SCRATCH/runs/baseline-v1"
-DETS="$SCRATCH/runs/$NAME-e10"
+if [[ "$NAME" == comp-heldout ]]; then
+  DEFAULT_BASE="$SCRATCH/runs/baseline-v3" DEFAULT_DETS="$SCRATCH/runs/comp-heldout-team"
+else
+  DEFAULT_BASE="$SCRATCH/runs/baseline-v1" DEFAULT_DETS="$SCRATCH/runs/$NAME-e10"
+fi
+BASE="${BASE:-$DEFAULT_BASE}"
+DETS="${DETS:-$DEFAULT_DETS}"
+DETECTORS="${DETECTORS:-}"
 TAG="$(basename "$REID_MODEL" .pt)"
 OUT="$SCRATCH/runs/compare/botsort-reid-$TAG-$NAME"
+# another baseline gets its own folder, so v1 results are not overwritten
+[[ "$(basename "$BASE")" == baseline-v1 ]] || OUT+="-$(basename "$BASE")"
 # compute nodes may have no internet: use the Hugging Face cache filled on the login node
 if [[ "$REID_MODEL" == hf-hub:* ]]; then
   export HF_HOME="${HF_HOME:-$SCRATCH/hf}" HF_HUB_OFFLINE=1
@@ -55,14 +71,25 @@ cd "${SLURM_SUBMIT_DIR:-$PWD}"
 for dir in "$BASE/$NAME" "$DETS" "$ROOT_DIR"; do
   [[ -d "$dir" ]] || { echo "ERROR: missing folder $dir" >&2; exit 1; }
 done
+# the config the baseline was frozen with: v2 keeps its own copy, v1 and v3 are in the repository
+CONFIG="$BASE/config.json"
+if [[ ! -f "$CONFIG" ]]; then
+  CONFIG=baselines/v1/config.json
+  [[ "$NAME" != comp-heldout ]] || CONFIG=baselines/v3/config.json
+fi
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
 echo "job ${SLURM_JOB_ID:-local} on $(hostname), commit $(git rev-parse --short HEAD), $NAME, $TAG"
 "$PYTHON_BIN" -c "import torch; assert torch.cuda.is_available(); torch.zeros(1).cuda() + 1"
 
-# BoT-SORT's settings in baselines/v1/config.json
-ARGS=(--tracker-param track_high_thresh=0.3 --tracker-param track_low_thresh=0.1
-  --tracker-param new_track_thresh=0.3)
+# BoT-SORT's settings, from the baseline's config (the thresholds differ between baselines)
+BOTSORT="$("$PYTHON_BIN" -c 'import json, sys
+print(*json.load(open(sys.argv[1]))["trackers"]["boxmot_botsort"]["args"])' "$CONFIG")"
+read -r -a ARGS <<< "${BOTSORT//$'\r'/}"
+read -r -a CHOSEN <<< "$DETECTORS"
+SMOKE="${CHOSEN[0]:-$("$PYTHON_BIN" -c 'import json, sys
+print(json.load(open(sys.argv[1]))["detectors"][0])' "$CONFIG" | tr -d '\r')}"
+echo "config $CONFIG, BoT-SORT ${ARGS[*]}, detectors ${DETECTORS:-all}"
 REID=(--tracker-param use_embeddings=true --tracker-param reid_device=cuda:0
   --tracker-param "reid_model=$REID_MODEL")
 
@@ -71,15 +98,19 @@ REID=(--tracker-param use_embeddings=true --tracker-param reid_device=cuda:0
   --base "$BASE"
 
 echo "=== two-chunk check"
+SMOKE_CHUNKS=(--max-sequences 2)
+# the team chunks have detections for these two only
+[[ "$NAME" != comp-heldout ]] || SMOKE_CHUNKS=(--chunks 0306 0507)
 "$PYTHON_BIN" -m trackan.track.run_tracker --release-root "$ROOT_DIR" --split "$SPLIT" \
-  --detections "$DETS/rfdetr/dets" --tracker boxmot:botsort "${ARGS[@]}" "${REID[@]}" \
-  --max-sequences 2 --out "$OUT/smoke" --overwrite
+  --detections "$DETS/$SMOKE/dets" --tracker boxmot:botsort "${ARGS[@]}" "${REID[@]}" \
+  "${SMOKE_CHUNKS[@]}" --out "$OUT/smoke" --overwrite
 
 compare() {  # <out dir> <extra tracker arguments...>
   local out="$1"
   shift
   "$PYTHON_BIN" -m trackan.score.compare --base "$BASE" --name "$NAME" \
     --release-root "$ROOT_DIR" --dets-run "$DETS" --no-score-filter \
+    --config "$CONFIG" ${DETECTORS:+--detectors "${CHOSEN[@]}"} \
     --tracker boxmot:botsort "${ARGS[@]}" "$@" --out "$out"
 }
 

@@ -739,7 +739,7 @@ competition extra, `CONTROL=0` to skip the rerun without re-ID):
 IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
 appearance settings. The job took just under 3 hours and used about 5% of the GPU.
 
-**Fish re-ID experiment** (branch `reid-fish`; no fine-tuned results yet). Models: MegaDescriptor
+**Fish re-ID experiment** (branch `reid-fish`; no tracking results for the fine-tuned models yet). Models: MegaDescriptor
 (Čermák et al., WACV 2024, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), see
 [Third-party models](../../../README.md#third-party-models)) pretrained and fine-tuned, and OSNet
 fine-tuned. All commands run on Koa from `/home/ansonl32/tracking-analysis`.
@@ -781,7 +781,15 @@ motion-only BoT-SORT with `oracle` rows. A model is adopted only if the `holdout
 "better". If appearance thresholds are tuned, choose them on `tune` before reading `holdout`.
 An identity is one track of one chunk, so a model learns only to separate fish seen close in time.
 
-**Appearance cutoff test** (not run yet). BoT-SORT accepts an appearance match when the distance is
+**Fine-tuning result** (10 epochs on 42,603 crops; scored on 5,070 crops from set-aside training
+recordings, searching within the same chunk):
+
+| | mAP before / after | rank-1 before / after |
+|---|---|---|
+| OSNet x0.25 | 88.6 / 95.2 | 94.2 / 98.1 |
+| MegaDescriptor-T | 84.3 / 94.0 | 91.8 / 97.6 |
+
+**Appearance cutoff test.** BoT-SORT accepts an appearance match when the distance is
 below `appearance_thresh` (default 0.62). This tries lower values with MegaDescriptor-T, on the
 `tune` half only:
 
@@ -792,6 +800,61 @@ The rule, fixed before any result: pick the value with the highest tune IDF1 ave
 detectors. Only if it beats motion-only BoT-SORT there (60.04 RF-DETR Small, 60.58 YOLOX-S,
 averaged), run it once with `CUTOFF=<value>,HALF=holdout`; otherwise appearance adds nothing with
 this model. `holdout` was already read at 0.62, so a later verdict is weaker.
+
+**Result** (tune-half IDF1; oracle 99.92 at every setting):
+
+| Cutoff | RF-DETR Small | YOLOX-S | average |
+|---|---|---|---|
+| no re-ID | 60.04 | 60.58 | 60.31 |
+| 0.62 | 54.33 | 57.23 | 55.78 |
+| 0.4 | 54.29 | 57.31 | 55.80 |
+| 0.25 | 54.24 | 56.95 | 55.60 |
+| 0.1 | 54.06 | 56.87 | 55.47 |
+
+No cutoff beat motion only, so `holdout` was not read. Then three more `tune` runs (cutoff 0, which
+accepts no appearance match, and the two fine-tuned models at the default cutoff):
+
+    M=/home/ansonl32/koa_scratch/reid_models
+    sbatch --export=ALL,CUTOFF=0 scripts/reid_cutoff.slurm
+    sbatch --export=ALL,CUTOFF=0.62,REID_MODEL=$M/osnet_x0_25_fish.pt scripts/reid_cutoff.slurm
+    sbatch --export=ALL,CUTOFF=0.62,REID_MODEL=$M/megadescriptor_t_fish.pt scripts/reid_cutoff.slurm
+
+| `tune` IDF1 | RF-DETR Small | YOLOX-S | average | ID switches vs motion only |
+|---|---|---|---|---|
+| no re-ID | 60.04 | 60.58 | 60.31 | |
+| cutoff 0, MegaDescriptor-T | 58.21 | 60.24 | 59.23 | +8 / +8 |
+| cutoff 0.62, MegaDescriptor-T pretrained | 54.33 | 57.23 | 55.78 | |
+| cutoff 0.62, OSNet x0.25 fish-trained | 54.67 | 57.62 | 56.15 | +100 / +104 |
+| cutoff 0.62, MegaDescriptor-T fish-trained | 54.62 | 57.52 | 56.07 | +92 / +103 |
+
+Oracle is 99.92 in all three. What this shows:
+
+- Cutoff 0 is within 0.3 of motion only for YOLOX-S (not significant) and 1.8 below for RF-DETR
+  Small, so the integration is sound and appearance matching causes nearly all of the loss.
+- Cutoff 0.1 already loses about 4 points, so many different fish are closer than 0.1 in appearance
+  and are matched wrongly.
+- Fish training adds only 0.3 to 0.4 IDF1 at the default cutoff. The fine-tuned models were not run
+  at other cutoffs yet. No run beats motion only, so `holdout` was not read.
+
+With the fine-tuned OSNet, cutoffs 0.4, 0.25 and 0.1 gave average `tune` IDF1 56.2, 56.1 and 55.8
+(0.62: 56.2), so the cutoff makes no useful difference.
+
+**Team detectors** (not run yet). Everything above used RF-DETR Small and YOLOX-S. This runs the five
+re-ID models, at the default cutoff, on the team's detectors: FishTrack23 and their two held-out
+competition chunks. Run from the repository root; `CONTROL=1` reruns without re-ID, which must differ
+by zero:
+
+    S=/home/ansonl32/koa_scratch
+    M=$S/reid_models
+    control=1
+    for m in $M/osnet_x0_25_msmt17.pt hf-hub:BVRA/MegaDescriptor-T-224 \
+             hf-hub:BVRA/MegaDescriptor-L-224 $M/osnet_x0_25_fish.pt $M/megadescriptor_t_fish.pt; do
+      sbatch --export=ALL,REID_MODEL=$m,CONTROL=$control,BASE=$S/runs/baseline-v2-seed0_heldout,DETS=$S/runs/ft23-validate-x,DETECTORS="rfdetr_l_base rfdetr_l_comp yolo26x_seed0_heldout" scripts/reid_e0.slurm
+      sbatch --export=ALL,REID_MODEL=$m,CONTROL=$control,NAME=comp-heldout scripts/reid_e0.slurm
+      control=0
+    done
+
+Reports are `runs/compare/botsort-reid-<model>-<data>-<baseline>/reid/comparison.md`.
 
 To try another tracker on detections that already exist, skip detection:
 
