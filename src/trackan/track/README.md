@@ -839,10 +839,10 @@ Oracle is 99.92 in all three. What this shows:
 With the fine-tuned OSNet, cutoffs 0.4, 0.25 and 0.1 gave average `tune` IDF1 56.2, 56.1 and 55.8
 (0.62: 56.2), so the cutoff makes no useful difference.
 
-**Team detectors** (not run yet). Everything above used RF-DETR Small and YOLOX-S. This runs the five
-re-ID models, at the default cutoff, on the team's detectors: FishTrack23 and their two held-out
-competition chunks. Run from the repository root; `CONTROL=1` reruns without re-ID, which must differ
-by zero:
+**Team detectors.** Everything above used RF-DETR Small and YOLOX-S. The five re-ID models were then
+run, at the default cutoff 0.62, on the team's detectors: FishTrack23 (baseline v2) and the team's two
+held-out competition chunks (baseline v3, thresholds 0.65). Run from the repository root; `CONTROL=1`
+reruns without re-ID, which must differ by zero (it did, on both data sets):
 
     S=/home/ansonl32/koa_scratch
     M=$S/reid_models
@@ -854,7 +854,36 @@ by zero:
       control=0
     done
 
-Reports are `runs/compare/botsort-reid-<model>-<data>-<baseline>/reid/comparison.md`.
+MegaDescriptor-L on FishTrack23 needs more than the script's 12 hours (it timed out): add
+`--time=36:00:00` to that `sbatch`. Reports are
+`runs/compare/botsort-reid-<model>-<data>-<baseline>/reid/comparison.md`.
+
+**Result, FishTrack23 `holdout`** (160 chunks, 17 recordings), pooled IDF1 with BoT-SORT; the oracle
+is 99.99 for all rows:
+
+| | RF-DETR-L base | RF-DETR-L comp | YOLO26-X |
+|---|---|---|---|
+| no re-ID (motion only) | 58.40 | 59.73 | 21.79 |
+| OSNet x0.25, pretrained | 55.57 (-2.83, worse) | 51.84 (-7.88, worse) | 21.28 (-0.52, no clear difference) |
+| MegaDescriptor-T, pretrained | 55.51 (-2.88, worse) | 52.06 (-7.67, worse) | 21.19 (-0.60, no clear difference) |
+| MegaDescriptor-L, pretrained | not finished (timed out) | not finished | not finished |
+| OSNet x0.25, fish-trained | 55.75 (-2.65, worse) | 51.93 (-7.80, worse) | 21.27 (-0.52, no clear difference) |
+| MegaDescriptor-T, fish-trained | 55.78 (-2.62, worse) | 52.01 (-7.72, worse) | 21.13 (-0.66, no clear difference) |
+
+Re-ID is not adopted: on both RF-DETR-L models every model is worse with the 95% interval below
+zero, by 2.6 to 2.9 (base) and 7.7 to 7.9 (comp) IDF1 points, and ID switches rise by 27 to 59. On
+YOLO26-X, which is weak on FishTrack23, the difference includes zero. The fish-trained models are
+about 0.1 to 0.3 better than the pretrained ones, within noise. The `tune` half agrees (motion only
+65.1, 62.7 and 22.9; every model 56 to 58, 56 and 20.5 to 20.7). The control reports differ by zero.
+
+**Result, team chunks 0306 and 0507** (two chunks, so no verdict): all four finished models give
+the same numbers: RF-DETR-L base 72.33 (unchanged), RF-DETR-L comp 64.71 against 64.30, YOLO26-X
+98.32 against 98.01, oracle 99.55 against 99.40, ID switches unchanged. Identical results from
+different models suggest a few boxes changed hands for a reason that does not depend on how well the
+model matches fish. Too few chunks to say more.
+
+Caveats: the RF-DETR-L training videos are unverified; YOLO26-X was trained on competition data and
+is weak on FishTrack23.
 
 To try another tracker on detections that already exist, skip detection:
 

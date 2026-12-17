@@ -46,8 +46,6 @@ renamed from `cdc` to `trackan`.
   v2, tune half): wrong identity is still 4% of lost matches. RF-DETR-L matches 34% of fish under
   32x32 px against 22% for RF-DETR Small; larger fish change little
   ([table](src/trackan/track/README.md#where-identities-are-lost)).
-- Not run: the real-model stages of `scripts/compare_team_koa.slurm` (needs the team's own
-  `perframe_heldout.pth`, which we do not have).
 - **Fish re-ID** (in progress; code on branch `reid-fish`; commands under
   [Re-ID](src/trackan/track/README.md#re-id)). Models and credits: [Third-party models](#third-party-models).
   1. Done: pretrained MegaDescriptor-L-224 and -T-224 (animal re-ID) made BoT-SORT worse. Held-out
@@ -65,16 +63,18 @@ renamed from `cdc` to `trackan`.
      0.3 to 0.4 above the pretrained MegaDescriptor-T (55.8) and still 4 below motion only.
   6. Done: cutoffs 0.4, 0.25 and 0.1 with the fine-tuned OSNet give tune IDF1 56.2, 56.1 and 55.8,
      so the cutoff makes no useful difference.
-  - All of the above used only RF-DETR Small and YOLOX-S. Re-ID has not been run on the team's
-    detectors.
+  7. Done: the five re-ID models on the team's detectors, FishTrack23 `holdout`, against motion-only
+     BoT-SORT (58.4 RF-DETR-L base, 59.7 RF-DETR-L comp, 21.8 YOLO26-X; oracle 99.99). Every model
+     is worse on both RF-DETR-L detectors with the 95% interval below zero (base 55.5 to 55.8, comp
+     51.8 to 52.1) and no clear difference on YOLO26-X (21.1 to 21.3). Re-ID is not adopted. The team
+     chunks (two) change by at most 0.4. MegaDescriptor-L on FishTrack23 timed out and is being rerun
+     with a longer limit ([table](src/trackan/track/README.md#re-id)).
   - Next steps:
-    1. All five re-ID models on RF-DETR-L base, RF-DETR-L comp and YOLO26-X, against motion-only
-       BoT-SORT and `oracle`: FishTrack23 (baseline v2) and the team's chunks 0306 and 0507
-       (baseline v3).
+    1. Add MegaDescriptor-L on FishTrack23 when its rerun finishes.
     2. Try OSNet x1.0 only if fine-tuned x0.25 clearly beats the pretrained x0.25 in tracking (it
-       did not on the small detectors; needs a training code change).
-  - Adopt a model only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT (56.9 RF-DETR Small,
-    55.5 YOLOX-S) with the 95% interval of the difference above zero. Expect a small gain.
+       did not).
+  - Rule: adopt a model only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT with the 95%
+    interval of the difference above zero. None did.
 - Every new freeze and comparison includes `oracle` rows (trackers on ground-truth boxes).
 - Weight and data paths: [Where things are on Koa](src/trackan/track/README.md#where-things-are-on-koa).
 
