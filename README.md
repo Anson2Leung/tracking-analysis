@@ -67,11 +67,10 @@ renamed from `cdc` to `trackan`.
      BoT-SORT (58.4 RF-DETR-L base, 59.7 RF-DETR-L comp, 21.8 YOLO26-X; oracle 99.99). Every model
      is worse on both RF-DETR-L detectors with the 95% interval below zero (base 55.5 to 55.8, comp
      51.8 to 52.1) and no clear difference on YOLO26-X (21.1 to 21.3). Re-ID is not adopted. The team
-     chunks (two) change by at most 0.4. MegaDescriptor-L on FishTrack23 timed out and is being rerun
+     chunks (two) change by at most 0.4. MegaDescriptor-L on FishTrack23 timed out once and was rerun
      with a longer limit ([table](src/trackan/track/README.md#re-id)).
   - Next steps:
-    1. Add MegaDescriptor-L on FishTrack23 when its rerun finishes.
-    2. Try OSNet x1.0 only if fine-tuned x0.25 clearly beats the pretrained x0.25 in tracking (it
+    1. Try OSNet x1.0 only if fine-tuned x0.25 clearly beats the pretrained x0.25 in tracking (it
        did not).
   - Rule: adopt a model only if FishTrack23 holdout IDF1 beats motion-only BoT-SORT with the 95%
     interval of the difference above zero. None did.

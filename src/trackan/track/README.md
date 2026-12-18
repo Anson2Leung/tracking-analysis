@@ -739,7 +739,7 @@ competition extra, `CONTROL=0` to skip the rerun without re-ID):
 IDF1 went from 56.9 to 52.1 with RF-DETR and from 55.5 to 52.8 with YOLOX, with boxmot's default
 appearance settings. The job took just under 3 hours and used about 5% of the GPU.
 
-**Fish re-ID experiment** (branch `reid-fish`; no tracking results for the fine-tuned models yet). Models: MegaDescriptor
+**Fish re-ID experiment** (branch `reid-fish`; results for the small detectors below, for the team's detectors under "Team detectors"). Models: MegaDescriptor
 (Čermák et al., WACV 2024, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), see
 [Third-party models](../../../README.md#third-party-models)) pretrained and fine-tuned, and OSNet
 fine-tuned. All commands run on Koa from `/home/ansonl32/tracking-analysis`.
@@ -833,8 +833,8 @@ Oracle is 99.92 in all three. What this shows:
   Small, so the integration is sound and appearance matching causes nearly all of the loss.
 - Cutoff 0.1 already loses about 4 points, so many different fish are closer than 0.1 in appearance
   and are matched wrongly.
-- Fish training adds only 0.3 to 0.4 IDF1 at the default cutoff. The fine-tuned models were not run
-  at other cutoffs yet. No run beats motion only, so `holdout` was not read.
+- Fish training adds only 0.3 to 0.4 IDF1 at the default cutoff. The fine-tuned OSNet was also run
+  at 0.4, 0.25 and 0.1 (below). No run beats motion only on the `tune` half, so `holdout` was not read.
 
 With the fine-tuned OSNet, cutoffs 0.4, 0.25 and 0.1 gave average `tune` IDF1 56.2, 56.1 and 55.8
 (0.62: 56.2), so the cutoff makes no useful difference.
@@ -854,7 +854,7 @@ reruns without re-ID, which must differ by zero (it did, on both data sets):
       control=0
     done
 
-MegaDescriptor-L on FishTrack23 needs more than the script's 12 hours (it timed out): add
+MegaDescriptor-L on FishTrack23 needs more than the script's 12 hours (it timed out once): add
 `--time=36:00:00` to that `sbatch`. Reports are
 `runs/compare/botsort-reid-<model>-<data>-<baseline>/reid/comparison.md`.
 
@@ -866,17 +866,17 @@ is 99.99 for all rows:
 | no re-ID (motion only) | 58.40 | 59.73 | 21.79 |
 | OSNet x0.25, pretrained | 55.57 (-2.83, worse) | 51.84 (-7.88, worse) | 21.28 (-0.52, no clear difference) |
 | MegaDescriptor-T, pretrained | 55.51 (-2.88, worse) | 52.06 (-7.67, worse) | 21.19 (-0.60, no clear difference) |
-| MegaDescriptor-L, pretrained | not finished (timed out) | not finished | not finished |
+| MegaDescriptor-L, pretrained | 55.59 (-2.81, worse) | 52.09 (-7.64, worse) | 21.11 (-0.68, no clear difference) |
 | OSNet x0.25, fish-trained | 55.75 (-2.65, worse) | 51.93 (-7.80, worse) | 21.27 (-0.52, no clear difference) |
 | MegaDescriptor-T, fish-trained | 55.78 (-2.62, worse) | 52.01 (-7.72, worse) | 21.13 (-0.66, no clear difference) |
 
-Re-ID is not adopted: on both RF-DETR-L models every model is worse with the 95% interval below
-zero, by 2.6 to 2.9 (base) and 7.7 to 7.9 (comp) IDF1 points, and ID switches rise by 27 to 59. On
+Re-ID is not adopted: on both RF-DETR-L models all five models are worse with the 95% interval below
+zero, by 2.6 to 2.9 (base) and 7.6 to 7.9 (comp) IDF1 points, and ID switches rise by 27 to 59. On
 YOLO26-X, which is weak on FishTrack23, the difference includes zero. The fish-trained models are
 about 0.1 to 0.3 better than the pretrained ones, within noise. The `tune` half agrees (motion only
-65.1, 62.7 and 22.9; every model 56 to 58, 56 and 20.5 to 20.7). The control reports differ by zero.
+65.1, 62.7 and 22.9; every model 56 to 58, 56 and 20.4 to 20.7). The control reports differ by zero.
 
-**Result, team chunks 0306 and 0507** (two chunks, so no verdict): all four finished models give
+**Result, team chunks 0306 and 0507** (two chunks, so no verdict): all five models give
 the same numbers: RF-DETR-L base 72.33 (unchanged), RF-DETR-L comp 64.71 against 64.30, YOLO26-X
 98.32 against 98.01, oracle 99.55 against 99.40, ID switches unchanged. Identical results from
 different models suggest a few boxes changed hands for a reason that does not depend on how well the
