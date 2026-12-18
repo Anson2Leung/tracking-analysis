@@ -64,6 +64,3 @@ select = ["E", "F", "I", "B", "UP"]   # pycodestyle, pyflakes, import order, bug
 [tool.uv.sources]
 trackeval = { git = "https://github.com/JonathonLuiten/TrackEval", rev = "12c8791b303e0a0b50f753af204249e622d0281a" }
 
-[tool.ruff.lint.per-file-ignores]
-"scripts/download_community_fish.py" = ["E501"]  # long example commands in the docstring
-"src/trackan/data/community_fish.py" = ["E501"]

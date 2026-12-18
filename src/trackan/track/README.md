@@ -202,6 +202,43 @@ compared across frames, so it scores both the boxes and the track IDs.
   `best_ckpt.pth`, so scores on it are slightly optimistic; this release has no
   separate test split.
 
+### How TrackEval reads the MOT files
+
+What TrackEval (`trackeval/datasets/mot_challenge_2d_box.py`, commit 12c8791)
+does with the files from `python -m trackan.data.mot`, and the settings that follow:
+
+- Column 7 of gt is a flag and rows with 0 are dropped, column 8 is the
+  class and only class 1 (pedestrian) is scored. We write 1, 1, 1, so fish
+  are scored as pedestrian. Use CLASSES_TO_EVAL ["pedestrian"].
+- The frame column must be a whole number from 1 to seqLength, and
+  seqLength is read from seqinfo.ini.
+- Use GT_FOLDER data/mot/gt/mot_challenge, BENCHMARK "CDC" and
+  SPLIT_TO_EVAL "train" or "validate". Tracker files go in
+  TRACKERS_FOLDER/CDC-<split>/<tracker>/data/<chunk>.txt.
+- TrackEval still uses np.float, np.int and np.bool, which numpy 2
+  removed. Set them to float, int and bool before importing it
+  (see tests/test_mot.py).
+
+### Validate the loader-to-tracker pipeline
+
+`tests/test_bytetrack_oracle.py` feeds each chunk's per-frame boxes from
+`load_release` to ByteTrack in the order the loader returns them, with
+confidence 1.0 because ground-truth boxes stand in for detections. It checks
+that every frame keeps one tracker ID per official fish, maps those IDs back
+through `id_map.json`, writes output with `write_tracker`, and evaluates it
+with TrackEval. The expected result is near-perfect HOTA, CLEAR MOTA and IDF1;
+this is a pipeline sanity check, not a tracking result.
+
+    scripts/build_synthetic.sh
+    uv run pytest tests/test_bytetrack_oracle.py -q
+
+The synthetic release defaults to `data/demo_001/participants`. To use another
+synthetic release or a real validate split, set `TRACKAN_SYNTHETIC_ROOT` and/or
+`TRACKAN_REAL_VALIDATE_ROOT` to release roots (directories containing
+`manifest.json`). The loader gives boxes but no confidence; the manifest says
+30 FPS and the loader checks it, and the test and inference CLI use 30 FPS by
+default (the CLI can override it).
+
 ### Scoring check against the team's Document 04 scorer
 
 The organizers publish no scorer, so the reference is CDC Document 04 and the team's reading of it,
