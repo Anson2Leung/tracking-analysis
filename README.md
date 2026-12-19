@@ -63,6 +63,36 @@ Python 3.11 is pinned in .python-version, and uv.lock pins every package. Withou
 `pip install -r requirements.txt` (light) or `requirements-detect.txt` (adds torch and rfdetr);
 both are exported from uv.lock (`uv export --no-hashes --no-emit-project [--extra detect]`).
 
+## Training and validation data
+
+**Our detectors.** YOLOX-S and RF-DETR Small were trained by us on the FishTrack23 `train` splits
+(shards 1-4: 376,996 frames and 754,883 boxes, one `fish` class; about 81% of the boxes are interpolated
+between labeled frames). Shard 4 alone holds 22,936 of those frames and 33,269 boxes, so shards 1-3 hold
+the rest. The recordings of shard 1 are named CDFW-LakeCam and those of shards 2-4 SEFSC-SeaMap. The
+FishTrack23 `validate` split (shard 4 only) is their validation set, and it also picks the YOLOX
+best checkpoint. FishTrack23 has no test split, so the same `validate` split is what we score on,
+cut by recording as below.
+
+**The team's detectors.** RF-DETR-L (base and comp) and YOLO26-X were tuned by Michael and Jalen. We
+did not train them; we only run them and score their detections.
+
+**Scoring sets.** The tracking results use these sets (frozen in `baselines/`):
+
+| Set | Source | Role | Size |
+|---|---|---|---|
+| `ft23-validate`, `tune` half | FishTrack23 `validate` | choose tracker settings | 18 recordings, 249 chunks |
+| `ft23-validate`, `holdout` half | FishTrack23 `validate` | verdict; read sparingly | 17 recordings, 160 chunks |
+| `comp-validate` | competition `validate` | report | labeled chunks only |
+| `comp-extra` | competition supplement | check on competition footage | too few recordings for a verdict |
+
+The halves are cut by recording (a hash of the recording id), so no recording is in both. Never
+train or tune on the `holdout` recordings. The two competition releases are described in
+[The Competition_Dataset](src/trackan/track/README.md#the-competition_dataset).
+
+**Re-ID models.** The fish-tuned OSNet and MegaDescriptor-T were fine-tuned on crops from the
+FishTrack23 `train` splits only (47,673 crops, 6,696 fish tracks; every 10th frame, at most 16 crops per track, boxes of at least 16
+pixels), never from recordings that also appear in the validate split.
+
 ## Data
 
 The official data is never committed. Keep the download outside the repo, or in the top-level
